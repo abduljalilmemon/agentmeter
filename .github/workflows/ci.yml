@@ -39,11 +39,18 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - name: Tests
+        # bash = -eo pipefail, so a pytest failure isn't hidden behind tee's exit code.
+        shell: bash
         run: |
-          pytest -q -rs -m "not concurrency" | tee pytest.out
+          status=0
+          pytest -q -rs -m "not concurrency" | tee pytest.out || status=$?
           # Surface the summary line (passed / skipped counts) as a run annotation.
           echo "::notice title=pytest summary::$(tail -n 1 pytest.out)"
+          exit "$status"
       - name: Concurrency (2 replicas)
+        shell: bash
         run: |
-          pytest -v -rs -m concurrency | tee pytest-concurrency.out
+          status=0
+          pytest -v -rs -m concurrency | tee pytest-concurrency.out || status=$?
           echo "::notice title=pytest concurrency summary::$(tail -n 1 pytest-concurrency.out)"
+          exit "$status"
