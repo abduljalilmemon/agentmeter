@@ -23,7 +23,11 @@ from app.budget import (
 from app.identity import Identity
 from tests.conftest import TEST_REDIS_URL, make_settings
 
-NOW = datetime(2026, 11, 24, 15, 30, tzinfo=UTC)
+# Pure date math (key names, expiry arithmetic) uses a fixed date. Anything written to
+# Redis uses the real clock: period keys get an absolute EXPIREAT, and a past date makes
+# Redis delete them on the spot (these tests broke once 2026-11-24 + grace had passed).
+FIXED_NOW = datetime(2026, 11, 24, 15, 30, tzinfo=UTC)
+NOW = datetime.now(UTC)
 BUDGETS = {
     "default_run_usd": "0.001",  # 1_000 micro
     "agents": {"bot": {"daily_usd": "0.0005"}},  # 500
@@ -51,8 +55,8 @@ async def test_reserve_writes_every_level(budget: BudgetClient, redis_db: redis.
     assert isinstance(resv, Reservation)
     assert [lv.name for lv in resv.levels] == ["run", "agent", "team"]
     assert fields(redis_db, "am:b:run:r1") == {"limit": 1_000, "reserved": 100}
-    assert fields(redis_db, "am:b:agent:bot:20261124") == {"limit": 500, "reserved": 100}
-    assert fields(redis_db, "am:b:team:core:202611") == {"limit": 300, "reserved": 100}
+    assert fields(redis_db, agent_key("bot", NOW)) == {"limit": 500, "reserved": 100}
+    assert fields(redis_db, team_key("core", NOW)) == {"limit": 300, "reserved": 100}
     stored = redis_db.hgetall(resv.key)
     assert stored["amount"] == "100"
     assert stored["keys"].split("\n") == [lv.key for lv in resv.levels]
@@ -65,14 +69,14 @@ async def test_reserve_writes_every_level(budget: BudgetClient, redis_db: redis.
 
 def test_key_names() -> None:
     assert run_key("r1") == "am:b:run:r1"
-    assert agent_key("bot", NOW) == "am:b:agent:bot:20261124"
-    assert team_key("core", NOW) == "am:b:team:core:202611"
+    assert agent_key("bot", FIXED_NOW) == "am:b:agent:bot:20261124"
+    assert team_key("core", FIXED_NOW) == "am:b:team:core:202611"
 
 
 async def test_key_expiry(budget: BudgetClient, redis_db: redis.Redis) -> None:
     await budget.reserve(ident(agent="bot", team="core"), 1)  # real "now"
     assert 0 < redis_db.ttl(run_key("r1")) <= 7 * 86_400
-    levels = budget.levels(ident(agent="bot", team="core"), NOW)
+    levels = budget.levels(ident(agent="bot", team="core"), FIXED_NOW)
     day_end = int(datetime(2026, 11, 25, tzinfo=UTC).timestamp())
     month_end = int(datetime(2026, 12, 1, tzinfo=UTC).timestamp())
     assert levels[1].expire_at == day_end + PERIOD_GRACE_SECONDS
