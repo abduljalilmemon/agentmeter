@@ -93,7 +93,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - `sniffio` 1.3.1: httpcore imports it for every lock or event it sets up (4 times per proxied call). It wasn't in the image (only dev tools pulled it in), so each failed import re-scanned `sys.path`.
   - `redis[hiredis]` (hiredis 3.5.0): redis-py's C parser and command packer instead of the pure-Python ones.
   - Old and new images side by side on the same machine, alternated over three rounds: about a fifth less CPU per call and correspondingly more throughput, consistently in every round. No absolute numbers are recorded here (this machine's numbers drift).
-  - `requirements.lock` was regenerated against the existing pins (`-c requirements.lock` added to the README command), so it gained only `hiredis`; nothing else moved.
+  - `requirements.lock` was regenerated with the README command plus `-c requirements.lock` on its `pip install` (this once, to keep the existing pins), so it gained only `hiredis`; nothing else moved. The README command itself is unchanged.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
