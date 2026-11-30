@@ -261,9 +261,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("-n", "--requests", type=int, default=1000, help="calls per phase")
     p.add_argument("-c", "--concurrency", type=int, default=10)
     p.add_argument("--warmup", type=int, default=50, help="unrecorded calls before each phase")
-    p.add_argument("--mock-url", default="http://localhost:8001/v1")
-    p.add_argument("--proxy-url", default="http://localhost:8080/v1")
-    p.add_argument("--metrics-url", default="http://localhost:8080/metrics")
+    # 127.0.0.1, not localhost: on Windows localhost resolves to ::1 first, and Docker
+    # Desktop's IPv6 port forwarding added ~50 ms to every call in our measurements.
+    p.add_argument("--mock-url", default="http://127.0.0.1:8001/v1")
+    p.add_argument("--proxy-url", default="http://127.0.0.1:8080/v1")
+    p.add_argument("--metrics-url", default="http://127.0.0.1:8080/metrics")
     p.add_argument("--out", type=Path, default=Path(__file__).with_name("results.md"))
     p.add_argument("--notes", default="", help="free text for the environment table")
     args = p.parse_args(argv)
