@@ -8,12 +8,16 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "httpx>=0.27",
-    "redis>=5.0",
+    # hiredis: C reply parser and command packer, picked up by redis-py automatically.
+    "redis[hiredis]>=5.0",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
     "pyyaml>=6.0",
     "tiktoken>=0.7",
     "prometheus_client>=0.20",
+    # httpcore imports sniffio on every lock/event it creates; without it, each failed
+    # import re-scans sys.path (measured ~52 us each, 4 per proxied call).
+    "sniffio>=1.3",
 ]
 
 [project.optional-dependencies]

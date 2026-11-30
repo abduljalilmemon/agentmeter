@@ -88,6 +88,12 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - The proxy's own work per call (token estimate, gate, reserve, settle, tool-call record) is a few ms. The large figure from a first run on Windows came from the client side: `localhost` resolved to `::1`, and Docker Desktop's IPv6 port forwarding delayed the request body.
   - `am_proxy_overhead_seconds` now starts after the request body has been received, so upload time isn't counted. `tests/test_metrics.py::test_overhead_excludes_the_request_upload` sends a body 0.4 s late and fails without the fix.
   - `bench/overhead.py` defaults to `127.0.0.1` instead of `localhost`; the README explains why.
+- Runtime speedups (2026-11-30): two new runtime dependencies, approved.
+  - A py-spy profile under load showed most of the proxy's CPU in the HTTP client to the upstream and in redis-py, with AgentMeter's own code a small share.
+  - `sniffio` 1.3.1: httpcore imports it for every lock or event it sets up (4 times per proxied call). It wasn't in the image (only dev tools pulled it in), so each failed import re-scanned `sys.path`.
+  - `redis[hiredis]` (hiredis 3.5.0): redis-py's C parser and command packer instead of the pure-Python ones.
+  - Old and new images side by side on the same machine, alternated over three rounds: about a fifth less CPU per call and correspondingly more throughput, consistently in every round. No absolute numbers are recorded here (this machine's numbers drift).
+  - `requirements.lock` was regenerated against the existing pins (`-c requirements.lock` added to the README command), so it gained only `hiredis`; nothing else moved.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

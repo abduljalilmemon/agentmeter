@@ -33,6 +33,27 @@ def test_lock_pins_every_declared_dependency() -> None:
         )
 
 
+def test_runtime_declares_and_pins_the_speedups() -> None:
+    """hiredis and sniffio are runtime dependencies (not just pulled in by dev tools), so
+    the image gets them; both are pinned."""
+    project = tomllib.loads(Path(REPO_ROOT / "pyproject.toml").read_text("utf-8"))["project"]
+    reqs = [Requirement(s) for s in project["dependencies"]]
+    runtime = {canonicalize_name(r.name): r for r in reqs}
+    assert "hiredis" in runtime["redis"].extras
+    assert "sniffio" in runtime
+    pins = _pins()
+    assert "hiredis" in pins and "sniffio" in pins
+
+
+def test_speedups_are_active() -> None:
+    import importlib.util
+
+    import redis.utils
+
+    assert redis.utils.HIREDIS_AVAILABLE  # redis-py uses the C parser and packer
+    assert importlib.util.find_spec("sniffio")  # httpcore's per-call import succeeds
+
+
 def test_runtime_image_does_not_install_the_demo_extra() -> None:
     """The proxy image installs the package without extras: no langgraph at runtime."""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text("utf-8")
