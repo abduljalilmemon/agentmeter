@@ -447,6 +447,30 @@ def test_stream_ends_when_reservation_is_lost(redis_db: redis.Redis) -> None:
     assert fields(redis_db, run_key("lost")) == {"limit": 500_000, "spent": expected, "reserved": 0}
 
 
+def test_stream_result_line_is_debug_only(
+    redis_db: redis.Redis, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The per-stream "stream result" line is DEBUG: absent at INFO, present at DEBUG."""
+    from mock_upstream.main import app as mock_app
+
+    def stream_records(level: str, run: str) -> list[logging.LogRecord]:
+        caplog.clear()
+        app = create_app(make_settings(), upstream_transport=httpx.ASGITransport(app=mock_app))
+        with TestClient(app) as c, caplog.at_level(level, logger="agentmeter"):
+            resp = c.post(
+                "/v1/chat/completions",
+                json={**REQUEST, "stream": True},
+                headers={"X-AM-Run-Id": run},
+            )
+            assert resp.status_code == 200 and "data: [DONE]" in resp.text
+        return [r for r in caplog.records if r.getMessage().startswith("stream result ")]
+
+    assert stream_records("INFO", "stream-info") == []
+    records = stream_records("DEBUG", "stream-debug")
+    assert len(records) == 1 and records[0].levelname == "DEBUG"
+    assert "run_id=stream-debug done=True error=None" in records[0].getMessage()
+
+
 def test_settled_line_is_debug_only(
     redis_db: redis.Redis, caplog: pytest.LogCaptureFixture
 ) -> None:

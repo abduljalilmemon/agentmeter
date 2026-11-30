@@ -93,8 +93,11 @@ StreamHook = Callable[[CallContext, proxy.StreamResult], Awaitable[None]]
 
 
 async def log_stream_result(ctx: CallContext, result: proxy.StreamResult) -> None:
-    """Default stream observer (settlement has already happened when this runs)."""
-    log.info(
+    """Default stream observer (settlement has already happened when this runs).
+
+    DEBUG, like the per-call "settled" line: one line per stream at INFO costs CPU under
+    load, and call_settled in am:events records the outcome."""
+    log.debug(
         "stream result run_id=%s done=%s error=%s client_disconnected=%s bytes=%d "
         "streamed_tokens=%d",
         ctx.identity.run_id,

@@ -151,7 +151,7 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 
 All values are strings: money in integer micro-USD, thresholds in integer basis points. The stream is capped with `XADD MAXLEN ~ events.stream_maxlen`.
 
-`call_settled` is the per-call record. The proxy's own `settled run_id=...` log line carries the same facts and is logged at DEBUG, so it doesn't appear at the default `log_level` of INFO (writing one line per call cost measurable CPU under load). Set `log_level: DEBUG` (or `AGENTMETER_LOG_LEVEL=DEBUG`) to see it. A settle that fails is still logged at ERROR.
+`call_settled` is the per-call record. The proxy's own `settled run_id=...` log line carries the same facts and is logged at DEBUG, as is the per-stream `stream result run_id=...` line, so neither appears at the default `log_level` of INFO (writing one line per call cost measurable CPU under load). Set `log_level: DEBUG` (or `AGENTMETER_LOG_LEVEL=DEBUG`) to see them. A settle that fails is still logged at ERROR.
 
 **Thresholds fire once.** After a settle adds its cost, the script checks every level the call touched against every threshold: `spent * 10000 >= limit * threshold_bp`, measured on `spent`, not `spent + reserved`. The check uses integers only and stays exact for any limit below 2^53 µUSD. A crossing is written only if `SET NX` on its flag (`am:alert:run:{id}:5000`, `am:alert:agent:{name}:{day}:7500`, ...) succeeds, so each (level, threshold) fires exactly once, however many replicas settle at the same moment. A flag expires with its budget key: the run TTL, or the end of the agent's day or team's month plus grace. A single call that jumps from 40% to 95% fires 50, 75 and 90 together.
 
