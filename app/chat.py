@@ -223,8 +223,13 @@ class _Settlement:
         if self._metrics is not None and outcome in (SettleResult.RELEASED, SettleResult.GONE):
             identity = self._ctx.identity
             self._metrics.record_spend(identity.agent, identity.team, actual)
+        # DEBUG, not INFO: one line per call cost measurable CPU under load, and the
+        # call_settled event in am:events already records the same facts durably.
+        # A failed settle is logged at ERROR above.
+        if not log.isEnabledFor(logging.DEBUG):
+            return
         details = " ".join(f"{k}={v}" for k, v in extra.items())
-        log.info(
+        log.debug(
             "settled run_id=%s model=%s estimate_micro=%d actual_micro=%d how=%s reservation=%s %s",
             self._ctx.identity.run_id,
             self._ctx.model,

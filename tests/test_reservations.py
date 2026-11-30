@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import AsyncIterator
 
@@ -444,6 +445,27 @@ def test_stream_ends_when_reservation_is_lost(redis_db: redis.Redis) -> None:
     out = relayed * count_text_tokens("gpt-4o-mini", "tick ")
     expected = -(-(8 * 150_000 + out * 600_000) // 1_000_000)
     assert fields(redis_db, run_key("lost")) == {"limit": 500_000, "spent": expected, "reserved": 0}
+
+
+def test_settled_line_is_debug_only(
+    redis_db: redis.Redis, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The per-call "settled" line is DEBUG: absent at INFO (the default), present at DEBUG."""
+    from mock_upstream.main import app as mock_app
+
+    def settled_records(level: str, run: str) -> list[logging.LogRecord]:
+        caplog.clear()
+        app = create_app(make_settings(), upstream_transport=httpx.ASGITransport(app=mock_app))
+        with TestClient(app) as c, caplog.at_level(level, logger="agentmeter"):
+            resp = c.post("/v1/chat/completions", json=REQUEST, headers={"X-AM-Run-Id": run})
+        assert resp.status_code == 200
+        return [r for r in caplog.records if r.getMessage().startswith("settled ")]
+
+    assert settled_records("INFO", "settled-info") == []
+    records = settled_records("DEBUG", "settled-debug")
+    assert len(records) == 1 and records[0].levelname == "DEBUG"
+    assert "run_id=settled-debug" in records[0].getMessage()
+    assert "actual_micro=14 how=usage reservation=released" in records[0].getMessage()
 
 
 def test_failed_settle_logs_error(

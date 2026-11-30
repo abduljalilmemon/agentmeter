@@ -94,6 +94,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - `redis[hiredis]` (hiredis 3.5.0): redis-py's C parser and command packer instead of the pure-Python ones.
   - Old and new images side by side on the same machine, alternated over three rounds: about a fifth less CPU per call and correspondingly more throughput, consistently in every round. No absolute numbers are recorded here (this machine's numbers drift).
   - `requirements.lock` was regenerated with the README command plus `-c requirements.lock` on its `pip install` (this once, to keep the existing pins), so it gained only `hiredis`; nothing else moved. The README command itself is unchanged.
+- Settled log line to DEBUG (2026-11-30): the per-call `settled run_id=...` line is now DEBUG (the profile put the INFO line at a few percent of CPU per call). The `call_settled` event carries the same facts; a failed settle is still ERROR. The proxy's log level is fixed at INFO in `_configure_logging`, so the line is off unless the code changes; no log-level setting was added. The per-stream `stream result` line is still INFO.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
