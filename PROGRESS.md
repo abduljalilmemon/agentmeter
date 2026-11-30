@@ -84,6 +84,10 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - The runtime image has no `langgraph`, `langchain_core`, `langsmith` or `openai`, checked inside the built image; a test checks the Dockerfile's install lines.
   - `requirements.lock` regenerated with the README command (now `.[dev,demo]`). It gained langgraph and its tree (listed in the decisions). `httpx` 0.28.1 → 0.29.0 and `openai` 3.59.0 → 3.60.0 moved because newer releases had come out since M5; the suite passed on them (268 tests).
 - **M6 ✅** The demo stops on `reason=loop` through compose. The benchmark runs and writes results.md, with only placeholders committed.
+- After M6 (2026-11-30): overhead measurement fixes, found by profiling one call.
+  - The proxy's own work per call (token estimate, gate, reserve, settle, tool-call record) is a few ms. The large figure from a first run on Windows came from the client side: `localhost` resolved to `::1`, and Docker Desktop's IPv6 port forwarding delayed the request body.
+  - `am_proxy_overhead_seconds` now starts after the request body has been received, so upload time isn't counted. `tests/test_metrics.py::test_overhead_excludes_the_request_upload` sends a body 0.4 s late and fails without the fix.
+  - `bench/overhead.py` defaults to `127.0.0.1` instead of `localhost`; the README explains why.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

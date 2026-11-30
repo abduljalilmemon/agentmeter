@@ -186,7 +186,9 @@ Every proxy replica serves `GET /metrics`, and the alert worker serves its own o
 | `am_alerts_delivered_total` | counter | none | Worker: alerts the webhook accepted (2xx). |
 | `am_alerts_dead_total` | counter | none | Worker: alerts dead-lettered after `alerts.max_attempts`. |
 
-**`am_proxy_overhead_seconds`** is the wall time from the start of the route handler until the proxy has a response to return, minus the time spent waiting for the upstream:
+**`am_proxy_overhead_seconds`** is the wall time from when the proxy has received the whole request body until it has a response to return, minus the time spent waiting for the upstream:
+
+- **Request upload:** the time the client takes to send its body is not counted, so a slow client or network doesn't look like proxy overhead.
 
 - **Plain call:** the upstream time is the whole upstream request, from sending it to its last body byte.
 - **Stream:** the upstream time is the time to the upstream's response headers. Relaying the stream afterwards is not counted.
@@ -418,6 +420,8 @@ Results: **not measured yet.** [bench/results.md](bench/results.md) is a templat
 | Proxy overhead (server-side, forwarded) | TBD | TBD | TBD |
 
 The numbers depend heavily on where things run. With compose on Docker Desktop, every call crosses the VM's network twice, so compare runs on the same setup only.
+
+The benchmark connects to `127.0.0.1` by default, not `localhost`. On Windows, `localhost` resolves to IPv6 `::1` first, and through Docker Desktop's IPv6 port forwarding we measured about 50 ms extra on every call, direct or proxied. If you pass your own URLs, use an IPv4 address.
 
 ## Development
 

@@ -123,6 +123,34 @@ def test_overhead_excludes_the_upstream(redis_db: redis.Redis, stream: bool) -> 
     assert 0 < total < 3 * 0.2, total
 
 
+async def test_overhead_excludes_the_request_upload(redis_db: redis.Redis) -> None:
+    """A client that sends its body slowly (headers first, body 0.4 s later) must not
+    show up as proxy overhead: the clock starts once the body has been received."""
+    app = create_app(make_settings("http://up/v1"), upstream_transport=SlowUpstream(0))
+    payload = json.dumps({"model": MODEL, "messages": two()}).encode()
+
+    async def slow_body() -> AsyncIterator[bytes]:
+        await asyncio.sleep(0.4)
+        yield payload
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://proxy") as c:
+            resp = await c.post(
+                "/v1/chat/completions",
+                content=slow_body(),
+                headers={"X-AM-Run-Id": "slow-upload", "Content-Type": "application/json"},
+            )
+        registry = app.state.metrics.registry
+        count = registry.get_sample_value(
+            "am_proxy_overhead_seconds_count", {"outcome": "forwarded"}
+        )
+        total = registry.get_sample_value("am_proxy_overhead_seconds_sum", {"outcome": "forwarded"})
+    assert resp.status_code == 200, resp.text
+    assert count == 1
+    assert 0 < total < 0.2, total
+
+
 def test_settle_failures_counted(redis_db: redis.Redis, monkeypatch: pytest.MonkeyPatch) -> None:
     async def broken(self, reservation, actual, details=None):
         raise redis.ConnectionError("down")

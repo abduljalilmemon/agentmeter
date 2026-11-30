@@ -134,6 +134,9 @@ def create_app(
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
+        # Receive the whole request body before starting the overhead clock: the time the
+        # client takes to upload it is not proxy work. (Starlette caches it for handle_chat.)
+        await request.body()
         started = time.perf_counter()
         request.state.am_upstream_seconds = 0.0  # set by handle_chat around the upstream
         request.state.am_forwarded = False  # set by handle_chat when it calls the upstream
