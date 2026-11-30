@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 import httpx
 import redis.asyncio as redis
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app import proxy
@@ -24,18 +24,19 @@ from app.identity import RUN_ID_HEADER, IdentityError, is_valid_id, parse_identi
 from app.metrics import ProxyMetrics
 from app.pricing import PriceTable
 from app.report import run_report
+from app.report_page import page as report_page
 from app.sweeper import run_sweeper
 
 REDIS_TIMEOUT_S = 1.0
 log = logging.getLogger("agentmeter")
 
 
-def _configure_logging() -> None:
+def _configure_logging(level: str) -> None:
     if not log.handlers:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
         log.addHandler(handler)
-    log.setLevel(logging.INFO)
+    log.setLevel(level)
 
 
 def create_app(
@@ -50,8 +51,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        _configure_logging()
         cfg = settings or load_settings()
+        _configure_logging(cfg.log_level)
         app.state.settings = cfg
         app.state.prices = PriceTable(cfg.pricing)
         # Build the tokenizers now, not on the first call (it takes ~0.5 s and would show
@@ -96,6 +97,19 @@ def create_app(
         if report is None:
             return JSONResponse({"detail": "Unknown run"}, status_code=404)
         return JSONResponse(report)
+
+    @app.get("/runs/{run_id}/view")
+    async def view_run(run_id: str, request: Request) -> Response:
+        """The run report as a page for a browser. The page holds no data: its script asks
+        for the admin token and fetches GET /runs/{id} with it. 404 without an admin token
+        configured (like the other admin routes), 400 for an invalid id."""
+        cfg: Settings = request.app.state.settings
+        if cfg.admin_token is None:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        if not is_valid_id(run_id):
+            return JSONResponse({"detail": "Invalid run id"}, status_code=400)
+        html, headers = report_page()
+        return HTMLResponse(html, headers=headers)
 
     @app.get("/healthz")
     async def healthz(request: Request) -> JSONResponse:

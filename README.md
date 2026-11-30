@@ -151,7 +151,7 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 
 All values are strings: money in integer micro-USD, thresholds in integer basis points. The stream is capped with `XADD MAXLEN ~ events.stream_maxlen`.
 
-`call_settled` is the per-call record. The proxy's own `settled run_id=...` log line carries the same facts and is logged at DEBUG, so it doesn't appear at the default INFO level (writing one line per call cost measurable CPU under load). A settle that fails is still logged at ERROR.
+`call_settled` is the per-call record. The proxy's own `settled run_id=...` log line carries the same facts and is logged at DEBUG, so it doesn't appear at the default `log_level` of INFO (writing one line per call cost measurable CPU under load). Set `log_level: DEBUG` (or `AGENTMETER_LOG_LEVEL=DEBUG`) to see it. A settle that fails is still logged at ERROR.
 
 **Thresholds fire once.** After a settle adds its cost, the script checks every level the call touched against every threshold: `spent * 10000 >= limit * threshold_bp`, measured on `spent`, not `spent + reserved`. The check uses integers only and stays exact for any limit below 2^53 µUSD. A crossing is written only if `SET NX` on its flag (`am:alert:run:{id}:5000`, `am:alert:agent:{name}:{day}:7500`, ...) succeeds, so each (level, threshold) fires exactly once, however many replicas settle at the same moment. A flag expires with its budget key: the run TTL, or the end of the agent's day or team's month plus grace. A single call that jumps from 40% to 95% fires 50, 75 and 90 together.
 
@@ -228,6 +228,17 @@ This is real output from the compose smoke test: the scripted broken-tool agent,
   - `breaker.steps` is only set when the request side or the step cap opened the breaker. It stays `null` when the response side opened it; that event carries `count` (identical tool calls in a row) instead of `steps`.
 - **Access:** the same rules as the reset endpoint. 404 when no `admin_token` is configured, 401 for a missing or wrong bearer token, 400 for an invalid id, and 404 for a run Redis knows nothing about.
 
+#### Run report page
+
+Open `http://localhost:8080/runs/<run id>/view` in a browser for the same report as a page: spend against the limit (with the amount reserved by calls in flight), calls, steps, tokens, the breaker state and its history, and a button to reset an open breaker.
+
+![Run report page for a run stopped by the loop breaker](docs/run-report.png)
+
+- **Sign-in:** a browser can't send a bearer header from the address bar, so the page itself holds no run data. It asks for the `admin_token`, keeps it in that tab's `sessionStorage`, and calls `GET /runs/{id}` (and the reset endpoint) with it as a bearer header. The token never appears in a URL. "Forget token" removes it.
+- **Access:** 404 when no `admin_token` is configured, like the other admin routes, and 400 for an invalid id.
+- **Refresh:** a Refresh button and an auto-refresh switch (every 5 s, paused while the tab is hidden).
+- **Locked down:** one static file ([app/static/run_report.html](app/static/run_report.html)) with no external resources. A Content-Security-Policy allows only its own inline script and style (by hash), and `connect-src 'self'`. Responses are `no-store` and can't be framed. Money is formatted from the `*_micro` integers, never from floats.
+
 ## Admin
 
 ```bash
@@ -290,6 +301,7 @@ events:
 | `loop.step_cap` | `50` | Calls allowed per run; call `step_cap + 1` opens the breaker (`step_cap`). |
 | `loop.consecutive_tool_calls` | `3` | The same tool call in this many responses in a row opens the breaker (`loop`) for the next call. At least 2. |
 | `loop.agents.<name>` | none | Overrides of the three `loop` values above for one agent. |
+| `log_level` | `INFO` | Log level of the proxy and the alert worker: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (any case). `DEBUG` adds one `settled` line per call. |
 | `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`. Unset or empty disables the endpoint (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
 | `alerts.thresholds` | `[0.5, 0.75, 0.9]` | Alert thresholds as ratios, stored as integer basis points. Strictly increasing, finer than 1 bp is rejected. |
 | `alerts.webhook_url` | unset | Slack-compatible incoming webhook for the worker. Unset or empty: alerts are only logged. |

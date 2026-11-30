@@ -27,6 +27,20 @@ def test_example_yaml_loads() -> None:
     assert s.loop.step_cap == 50
     assert s.alerts.thresholds_bps == [5_000, 7_500, 9_000]
     assert s.alerts.webhook_url is None  # ${ALERT_WEBHOOK} unset
+    assert s.log_level == "INFO"
+
+
+def test_log_level_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings().log_level == "INFO"
+    assert Settings(log_level=" debug ").log_level == "DEBUG"  # case and spaces don't matter
+    monkeypatch.setenv("AGENTMETER_LOG_LEVEL", "warning")
+    assert Settings().log_level == "WARNING"
+
+
+@pytest.mark.parametrize("bad", ["LOUD", "", "TRACE", 10])
+def test_log_level_rejects_unknown(bad: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings(log_level=bad)
 
 
 def test_money_fields_are_ints() -> None:

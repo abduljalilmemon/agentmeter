@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>Run report · AgentMeter</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9; --surface: #ffffff; --border: #e3e6ea; --text: #1b1f24; --muted: #5f6b7a;
+  --accent: #2f6fde; --accent-text: #ffffff;
+  --ok: #1f8a4c; --ok-bg: #e6f4ec; --warn: #9a6200; --warn-bg: #fdf3e1;
+  --danger: #c4323b; --danger-bg: #fbeaeb;
+  --bar-track: #eceff3; --bar-spent: #2f6fde; --bar-reserved: #9db9ee;
+  --radius: 10px; --shadow: 0 1px 2px rgba(16, 24, 40, .06);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1216; --surface: #171b21; --border: #2a3039; --text: #e6e9ee; --muted: #9aa5b4;
+    --accent: #5b8ff0; --accent-text: #0b0e12;
+    --ok: #4cc584; --ok-bg: #12291d; --warn: #e3a64a; --warn-bg: #2d2312;
+    --danger: #f06a71; --danger-bg: #331719;
+    --bar-track: #232932; --bar-spent: #5b8ff0; --bar-reserved: #34507f;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.num { font-variant-numeric: tabular-nums; }
+code, .mono { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: .92em; }
+header.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 24px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 650; letter-spacing: .01em; }
+.brand span { color: var(--muted); font-weight: 400; }
+.toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+main { max-width: 960px; margin: 0 auto; padding: 24px; }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 20px; margin-bottom: 16px;
+}
+.card h2 { margin: 0 0 14px; font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+button {
+  font: inherit; border-radius: 8px; padding: 7px 14px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+}
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+button.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
+.link { background: none; border: none; padding: 0; color: var(--accent); }
+.link:hover { text-decoration: underline; }
+
+/* Sign-in */
+#login { max-width: 420px; margin: 48px auto; }
+#login form { display: grid; gap: 10px; }
+#login input {
+  font: inherit; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text);
+}
+.hint { color: var(--muted); font-size: .88rem; margin: 0; }
+.error { color: var(--danger); margin: 0; }
+
+/* Title row */
+.title { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.title h1 { margin: 0; font-size: 1.45rem; word-break: break-all; }
+.title .meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.chip { border: 1px solid var(--border); border-radius: 999px; padding: 1px 10px; font-size: .85rem; color: var(--muted); }
+.chip b { color: var(--text); font-weight: 600; }
+.pill { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; padding: 4px 12px; font-weight: 600; font-size: .9rem; }
+.pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.pill.ok { color: var(--ok); background: var(--ok-bg); }
+.pill.warn { color: var(--warn); background: var(--warn-bg); }
+.pill.danger { color: var(--danger); background: var(--danger-bg); }
+
+/* Breaker banner */
+.banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  border: 1px solid var(--danger); background: var(--danger-bg); border-radius: var(--radius);
+  padding: 14px 18px; margin-bottom: 16px;
+}
+.banner strong { color: var(--danger); }
+.banner p { margin: 2px 0 0; color: var(--text); }
+
+/* Budget */
+.money { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.money .big { font-size: 1.9rem; font-weight: 650; }
+.money .of { color: var(--muted); }
+.bar { display: flex; height: 12px; border-radius: 999px; overflow: hidden; background: var(--bar-track); }
+.bar > div { height: 100%; transition: width .3s ease; }
+.bar .spent { background: var(--bar-spent); }
+.bar .reserved {
+  background: repeating-linear-gradient(-45deg, var(--bar-reserved) 0 6px, transparent 6px 10px);
+}
+.bar.warn .spent { background: var(--warn); }
+.bar.danger .spent { background: var(--danger); }
+.legend { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 12px; color: var(--muted); font-size: .88rem; }
+.legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.legend .sw.spent { background: var(--bar-spent); }
+.legend .sw.reserved { background: var(--bar-reserved); }
+.legend b { color: var(--text); font-weight: 600; }
+
+/* Stat tiles */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 16px; margin-bottom: 16px; }
+.tile { margin: 0; }
+.tile .label { color: var(--muted); font-size: .85rem; }
+.tile .value { font-size: 1.5rem; font-weight: 650; margin-top: 2px; }
+.tile .sub { color: var(--muted); font-size: .85rem; margin-top: 2px; }
+
+/* History */
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+td.when { white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; font-size: .82rem; text-transform: uppercase; letter-spacing: .04em; }
+tr:last-child td { border-bottom: none; }
+.tag { display: inline-block; border-radius: 6px; padding: 0 8px; font-size: .85rem; font-weight: 600; }
+.tag.open { color: var(--danger); background: var(--danger-bg); }
+.tag.reset { color: var(--ok); background: var(--ok-bg); }
+.empty { color: var(--muted); margin: 0; }
+
+/* Messages */
+#message { text-align: center; padding: 40px 20px; }
+#message h2 { text-transform: none; letter-spacing: 0; font-size: 1.2rem; color: var(--text); }
+#message p { color: var(--muted); margin: 6px 0 0; }
+.foot { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: .85rem; }
+#toast {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; font-size: .9rem;
+}
+@media (max-width: 560px) {
+  header.top, main { padding-left: 14px; padding-right: 14px; }
+  .hide-sm { display: none; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">AgentMeter <span>· Run report</span></div>
+  <div class="toolbar" id="toolbar" hidden>
+    <label class="check"><input type="checkbox" id="auto"> Auto-refresh</label>
+    <button type="button" id="refresh">Refresh</button>
+    <button type="button" class="link" id="signout">Forget token</button>
+  </div>
+</header>
+
+<main>
+  <section id="login" class="card" hidden aria-labelledby="login-title">
+    <h2 id="login-title">Admin token</h2>
+    <form id="login-form" autocomplete="off">
+      <label for="token" class="hint">Enter the proxy's <code>admin_token</code> to view run <b id="login-run" class="mono"></b>.</label>
+      <input id="token" type="password" required spellcheck="false" autocomplete="off">
+      <p class="error" id="login-error" role="alert" hidden></p>
+      <button type="submit" class="primary">Show report</button>
+      <p class="hint">The token stays in this browser tab only and is sent as a bearer header, never in the URL.</p>
+    </form>
+  </section>
+
+  <section id="message" class="card" hidden role="status">
+    <h2 id="message-title"></h2>
+    <p id="message-text"></p>
+  </section>
+
+  <div id="report" hidden>
+    <div class="title">
+      <div>
+        <h1 class="mono" id="run-id"></h1>
+        <div class="meta" id="chips"></div>
+      </div>
+      <span class="pill" id="status"></span>
+    </div>
+
+    <div class="banner" id="banner" hidden role="alert">
+      <div>
+        <strong id="banner-title">Breaker open</strong>
+        <p id="banner-text"></p>
+      </div>
+      <button type="button" class="danger" id="reset">Reset breaker</button>
+    </div>
+
+    <section class="card" aria-labelledby="budget-title">
+      <h2 id="budget-title">Run budget</h2>
+      <div class="money">
+        <span class="big num" id="spent"></span>
+        <span class="of num" id="of-limit"></span>
+      </div>
+      <div class="bar" id="bar" role="progressbar" aria-label="Budget used" aria-valuemin="0" aria-valuemax="100">
+        <div class="spent" id="bar-spent"></div>
+        <div class="reserved" id="bar-reserved"></div>
+      </div>
+      <div class="legend">
+        <span><span class="sw spent"></span>Spent <b class="num" id="lg-spent"></b></span>
+        <span><span class="sw reserved"></span>Reserved by calls in flight <b class="num" id="lg-reserved"></b></span>
+        <span>Remaining <b class="num" id="lg-remaining"></b></span>
+      </div>
+    </section>
+
+    <div class="tiles">
+      <section class="card tile"><div class="label">Calls</div><div class="value num" id="calls"></div><div class="sub">settled</div></section>
+      <section class="card tile"><div class="label">Steps</div><div class="value num" id="steps"></div><div class="sub">calls past the breaker</div></section>
+      <section class="card tile"><div class="label">Tokens</div><div class="value num" id="tokens"></div><div class="sub num" id="tokens-split"></div></section>
+      <section class="card tile"><div class="label">Cost</div><div class="value num" id="cost"></div><div class="sub num" id="estimate"></div></section>
+    </div>
+
+    <section class="card" aria-labelledby="history-title">
+      <h2 id="history-title">Breaker history</h2>
+      <p class="empty" id="history-empty">No breaker events for this run.</p>
+      <table id="history" hidden>
+        <thead><tr><th>Time</th><th>Event</th><th>Reason</th><th class="hide-sm">Source</th><th>Detail</th></tr></thead>
+        <tbody id="history-body"></tbody>
+      </table>
+    </section>
+
+    <div class="foot">
+      <span id="updated" aria-live="polite"></span>
+      <span>JSON: <code id="json-hint"></code></span>
+    </div>
+  </div>
+</main>
+<div id="toast" hidden role="status"></div>
+
+<script>
+"use strict";
+// --- pure helpers (tested by tests/test_report_page.py) ---
+// Money arrives as integer micro-USD and is formatted with BigInt: no float arithmetic.
+function formatUsd(micro) {
+  if (!Number.isSafeInteger(micro)) return "—";
+  const negative = micro < 0;
+  const value = BigInt(Math.abs(micro));
+  const whole = (value / 1000000n).toLocaleString("en-US");
+  let frac = (value % 1000000n).toString().padStart(6, "0").replace(/0+$/, "");
+  if (frac.length < 2) frac = frac.padEnd(2, "0");
+  return (negative ? "-$" : "$") + whole + "." + frac;
+}
+// Integer basis points of part/whole, rounded down; null when there is no whole.
+function percentBp(part, whole) {
+  if (!Number.isSafeInteger(part) || !Number.isSafeInteger(whole) || whole <= 0) return null;
+  return Number((BigInt(part) * 10000n) / BigInt(whole));
+}
+function formatBp(bp) {
+  if (bp === null) return "—";
+  return Math.floor(bp / 100) + "." + String(bp % 100).padStart(2, "0") + "%";
+}
+function formatInt(n) {
+  return Number.isSafeInteger(n) ? n.toLocaleString("en-US") : "—";
+}
+function relativeTime(ms, nowMs) {
+  const s = Math.round((nowMs - ms) / 1000);
+  if (s < 10) return "just now";
+  if (s < 60) return s + " s ago";
+  if (s < 3600) return Math.floor(s / 60) + " min ago";
+  if (s < 86400) return Math.floor(s / 3600) + " h ago";
+  return Math.floor(s / 86400) + " d ago";
+}
+function runIdFromPath(path) {
+  const m = /^\/runs\/([^/]+)\/view\/?$/.exec(path);
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]); } catch (e) { return null; }
+}
+function reasonLabel(reason) {
+  return { loop: "Loop detected", step_cap: "Step cap reached", budget: "Budget exhausted" }[reason]
+    || reason || "Unknown reason";
+}
+function sourceLabel(source) {
+  return {
+    request_repeats: "the same request was sent again and again",
+    response_tool_calls: "the model kept making the same tool call",
+    step_cap: "the run made too many calls",
+  }[source] || source || "—";
+}
+// --- end pure helpers ---
+
+const TOKEN_KEY = "agentmeter.adminToken";
+const AUTO_KEY = "agentmeter.autoRefresh";
+const REFRESH_MS = 5000;
+const runId = runIdFromPath(location.pathname);
+const $ = (id) => document.getElementById(id);
+let timer = null;
+let lastReport = null;
+
+function show(section) {
+  for (const id of ["login", "message", "report"]) $(id).hidden = id !== section;
+  $("toolbar").hidden = section !== "report";
+}
+function message(title, text) {
+  $("message-title").textContent = title;
+  $("message-text").textContent = text;
+  show("message");
+}
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 3000);
+}
+function token() { return sessionStorage.getItem(TOKEN_KEY); }
+function askToken(error) {
+  stopAuto();
+  $("login-run").textContent = runId;
+  $("login-error").textContent = error || "";
+  $("login-error").hidden = !error;
+  show("login");
+  $("token").focus();
+}
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function chip(label, value) {
+  const c = el("span", "chip", label + " ");
+  c.appendChild(el("b", "", value));
+  return c;
+}
+function localTime(ms) {
+  const d = new Date(ms);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return sameDay ? d.toLocaleTimeString() : d.toLocaleString();
+}
+
+async function api(path, options) {
+  const headers = { Authorization: "Bearer " + token(), Accept: "application/json" };
+  return fetch(path, Object.assign({ headers, cache: "no-store" }, options));
+}
+
+async function load() {
+  if (!token()) { askToken(); return; }
+  let resp;
+  try {
+    resp = await api("/runs/" + encodeURIComponent(runId));
+  } catch (e) {
+    message("Can't reach the proxy", "The request failed before it got an answer. Is AgentMeter running?");
+    return;
+  }
+  if (resp.status === 401) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    askToken("That token was rejected. Check the proxy's admin_token.");
+    return;
+  }
+  if (resp.status === 404) {
+    stopAuto();
+    message("Unknown run", "Redis has no data for run " + runId + ". It may never have made a call, or its data has expired.");
+    return;
+  }
+  if (!resp.ok) {
+    message("Report unavailable", "The proxy answered HTTP " + resp.status + ". If it is 503, Redis is unreachable.");
+    return;
+  }
+  render(await resp.json());
+}
+
+function render(r) {
+  lastReport = r;
+  show("report");
+  document.title = r.run_id + " · Run report · AgentMeter";
+  $("run-id").textContent = r.run_id;
+  const chips = $("chips");
+  chips.replaceChildren();
+  if (r.agent) chips.appendChild(chip("agent", r.agent));
+  if (r.team) chips.appendChild(chip("team", r.team));
+  if (!r.agent && !r.team) chips.appendChild(el("span", "chip", "no agent or team"));
+
+  // Budget
+  const limit = r.limit_micro, spent = r.spent_micro, reserved = r.reserved_micro;
+  const usedBp = percentBp(spent, limit);
+  const reservedBp = percentBp(reserved, limit);
+  $("spent").textContent = formatUsd(spent);
+  $("of-limit").textContent = limit === null
+    ? "spent · no run budget recorded"
+    : "of " + formatUsd(limit) + " · " + (usedBp === 0 && spent > 0 ? "under 0.01%" : formatBp(usedBp)) + " used";
+  const spentWidth = Math.min(usedBp === null ? 0 : usedBp, 10000);
+  const reservedWidth = Math.min(reservedBp === null ? 0 : reservedBp, 10000 - spentWidth);
+  $("bar-spent").style.width = spentWidth / 100 + "%";
+  $("bar-reserved").style.width = reservedWidth / 100 + "%";
+  $("bar-spent").style.minWidth = spent > 0 ? "3px" : "0";  // a sliver, so tiny spend still shows
+  $("bar").className = "bar" + (usedBp >= 10000 ? " danger" : usedBp >= 9000 ? " warn" : "");
+  $("bar").setAttribute("aria-valuenow", String(Math.floor(spentWidth / 100)));
+  $("lg-spent").textContent = formatUsd(spent);
+  $("lg-reserved").textContent = formatUsd(reserved);
+  $("lg-remaining").textContent = limit === null ? "—" : formatUsd(Math.max(limit - spent - reserved, 0));
+
+  // Tiles
+  $("calls").textContent = formatInt(r.calls);
+  $("steps").textContent = formatInt(r.steps);
+  $("tokens").textContent = formatInt(r.tokens.total);
+  $("tokens-split").textContent = formatInt(r.tokens.prompt) + " in · " + formatInt(r.tokens.completion) + " out";
+  $("cost").textContent = formatUsd(r.cost_micro);
+  $("estimate").textContent = "worst case reserved: " + formatUsd(r.estimate_micro);
+
+  // Status and banner
+  const status = $("status");
+  const open = r.breaker.state === "open";
+  if (open) {
+    status.className = "pill danger";
+    status.textContent = "Breaker open";
+    const b = r.breaker;
+    $("banner-title").textContent = "Breaker open: " + reasonLabel(b.reason).toLowerCase();
+    let text = sourceLabel(b.source).replace(/^./, (c) => c.toUpperCase()) + ".";
+    if (b.opened_ms) text += " Opened " + localTime(b.opened_ms) + " (" + relativeTime(b.opened_ms, Date.now()) + ").";
+    $("banner-text").textContent = text + " Further calls on this run get HTTP 429 until it is reset.";
+  } else if (usedBp !== null && usedBp >= 10000) {
+    status.className = "pill danger";
+    status.textContent = "Budget used up";
+  } else if (usedBp !== null && usedBp >= 9000) {
+    status.className = "pill warn";
+    status.textContent = "Budget over 90%";
+  } else {
+    status.className = "pill ok";
+    status.textContent = "Running normally";
+  }
+  $("banner").hidden = !open;
+
+  // History, newest first
+  const body = $("history-body");
+  body.replaceChildren();
+  const events = (r.breaker_events || []).slice().reverse();
+  for (const e of events) {
+    const row = document.createElement("tr");
+    const time = el("td", "num when", e.at_ms ? localTime(e.at_ms) : "—");
+    if (e.at_ms) time.title = new Date(e.at_ms).toISOString();
+    row.appendChild(time);
+    const tagCell = el("td");
+    tagCell.appendChild(el("span", "tag " + (e.event === "reset" ? "reset" : "open"), e.event === "reset" ? "reset" : "opened"));
+    row.appendChild(tagCell);
+    row.appendChild(el("td", "", e.event === "reset" ? "—" : reasonLabel(e.reason)));
+    row.appendChild(el("td", "hide-sm mono", e.event === "reset" ? "admin reset" : e.source || "—"));
+    let detail = "—";
+    if (e.steps !== undefined) detail = "after " + formatInt(e.steps) + " steps";
+    else if (e.count !== undefined) detail = formatInt(e.count) + " identical tool calls in a row";
+    row.appendChild(el("td", "", detail));
+    body.appendChild(row);
+  }
+  $("history").hidden = events.length === 0;
+  $("history-empty").hidden = events.length !== 0;
+
+  $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+  $("json-hint").textContent = "GET /runs/" + r.run_id;
+}
+
+async function resetBreaker() {
+  const ok = confirm(
+    "Reset the breaker for run " + runId + "?\n\n" +
+    "This closes the breaker and clears the run's step count and loop history. " +
+    "Spend and the budget limit stay as they are."
+  );
+  if (!ok) return;
+  $("reset").disabled = true;
+  try {
+    const resp = await api("/admin/runs/" + encodeURIComponent(runId) + "/reset", { method: "POST" });
+    if (resp.status === 401) { sessionStorage.removeItem(TOKEN_KEY); askToken("That token was rejected."); return; }
+    toast(resp.ok ? "Breaker reset" : "Reset failed: HTTP " + resp.status);
+  } catch (e) {
+    toast("Reset failed: the proxy can't be reached");
+  } finally {
+    $("reset").disabled = false;
+  }
+  load();
+}
+
+function startAuto() {
+  stopAuto();
+  timer = setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
+}
+function stopAuto() {
+  if (timer) clearInterval(timer);
+  timer = null;
+}
+
+$("login-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const value = $("token").value.trim();
+  if (!value) return;
+  sessionStorage.setItem(TOKEN_KEY, value);
+  $("token").value = "";
+  load().then(() => { if ($("auto").checked && token()) startAuto(); });
+});
+$("refresh").addEventListener("click", () => load());
+$("reset").addEventListener("click", resetBreaker);
+$("signout").addEventListener("click", () => { sessionStorage.removeItem(TOKEN_KEY); askToken(); });
+$("auto").addEventListener("change", () => {
+  sessionStorage.setItem(AUTO_KEY, $("auto").checked ? "1" : "0");
+  if ($("auto").checked) { startAuto(); load(); } else stopAuto();
+});
+
+if (!runId) {
+  message("No run id", "Open this page as /runs/<run id>/view.");
+} else {
+  $("auto").checked = sessionStorage.getItem(AUTO_KEY) === "1";
+  load().then(() => { if ($("auto").checked && token()) startAuto(); });
+}
+</script>
+</body>
+</html>

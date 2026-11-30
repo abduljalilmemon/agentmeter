@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import (
@@ -196,6 +196,8 @@ class Settings(BaseSettings):
     events: EventsConfig = Field(default_factory=EventsConfig)
     # The alert worker serves its own /metrics on this port (prometheus_client's server).
     worker_metrics_port: int = Field(default=9101, ge=1, le=65535)
+    # Level of the proxy's and the worker's logs. DEBUG adds one "settled" line per call.
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # Bearer token for /admin/*. Unset (or empty) disables the admin endpoints (404).
     admin_token: SecretStr | None = None
     # A run's budget key lives this long after its last reserve.
@@ -207,6 +209,11 @@ class Settings(BaseSettings):
     reservation_heartbeat_seconds: float = Field(default=60.0, gt=0)
     # How often each replica sweeps expired reservations.
     sweep_interval_seconds: float = Field(default=30.0, gt=0)
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _upper_log_level(cls, v: Any) -> Any:
+        return v.strip().upper() if isinstance(v, str) else v
 
     @field_validator("admin_token", mode="before")
     @classmethod

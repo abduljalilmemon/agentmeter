@@ -184,8 +184,8 @@ def consumer_name() -> str:
 
 
 async def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     settings = load_settings()
+    logging.basicConfig(level=settings.log_level, format="%(levelname)s %(name)s: %(message)s")
     client = redis.from_url(settings.redis_url, decode_responses=True)
     metrics = WorkerMetrics()
     start_http_server(settings.worker_metrics_port, registry=metrics.registry)

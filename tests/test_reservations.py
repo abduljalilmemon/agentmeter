@@ -468,6 +468,29 @@ def test_settled_line_is_debug_only(
     assert "actual_micro=14 how=usage reservation=released" in records[0].getMessage()
 
 
+def test_log_level_setting_controls_the_proxy_logs(
+    redis_db: redis.Redis, caplog: pytest.LogCaptureFixture
+) -> None:
+    """log_level=DEBUG turns the settled line on with no logging changes in the test."""
+    from mock_upstream.main import app as mock_app
+
+    logger = logging.getLogger("agentmeter")
+    transport = httpx.ASGITransport(app=mock_app)
+    try:
+        app = create_app(make_settings(log_level="DEBUG"), upstream_transport=transport)
+        with TestClient(app) as c:
+            assert logger.level == logging.DEBUG
+            resp = c.post("/v1/chat/completions", json=REQUEST, headers={"X-AM-Run-Id": "lvl"})
+        assert resp.status_code == 200
+        assert any(r.getMessage().startswith("settled run_id=lvl ") for r in caplog.records)
+        with TestClient(
+            create_app(make_settings(log_level="WARNING"), upstream_transport=transport)
+        ):
+            assert logger.level == logging.WARNING
+    finally:
+        logger.setLevel(logging.INFO)
+
+
 def test_failed_settle_logs_error(
     redis_db: redis.Redis, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

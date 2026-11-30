@@ -18,6 +18,7 @@ loop:
   consecutive_tool_calls: 3  # same tool call in K responses in a row -> opens (loop)
   agents: {}                 # per-agent overrides, e.g. status-poller: {repeat_threshold: 20}
 # admin_token: set AGENTMETER_ADMIN_TOKEN to enable POST /admin/runs/{id}/reset
+log_level: INFO     # DEBUG adds one "settled" line per call; or AGENTMETER_LOG_LEVEL
 alerts:
   thresholds: [0.5, 0.75, 0.9]   # of each budget level's limit, measured on spent
   webhook_url: ${ALERT_WEBHOOK}  # Slack-compatible; unset: the worker only logs alerts

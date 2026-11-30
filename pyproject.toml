@@ -41,7 +41,7 @@ build-backend = "setuptools.build_meta"
 include = ["app*", "worker*"]
 
 [tool.setuptools.package-data]
-app = ["lua/*.lua"]
+app = ["lua/*.lua", "static/*.html"]
 
 [tool.ruff]
 line-length = 100
