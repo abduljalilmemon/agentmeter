@@ -130,6 +130,9 @@ class SettleResult(enum.Enum):
     DUPLICATE = "duplicate"  # already settled: nothing changed
 
 
+SETTLE_RESULTS = {1: SettleResult.RELEASED, 0: SettleResult.GONE, 2: SettleResult.DUPLICATE}
+
+
 @dataclass(frozen=True, slots=True)
 class SweepResult:
     released: int
@@ -192,9 +195,10 @@ class BudgetClient:
             )
         return tuple(levels)
 
-    async def reserve(
+    def reserve_call(
         self, identity: Identity, estimate: int, now: datetime | None = None
-    ) -> Reservation | Rejection:
+    ) -> tuple[Reservation, list[str], list[int | str]]:
+        """reserve.lua's keys and args (also used by admit.lua, app/call_scripts.py)."""
         if estimate < 0:
             raise ValueError("estimate must be >= 0")
         levels = self.levels(identity, now)
@@ -204,29 +208,34 @@ class BudgetClient:
         args: list[int | str] = [reservation.id, estimate, self._ttl_ms]
         for level in levels:
             args += [level.limit, level.expire_at, "1" if level.fixed_limit else "0"]
-        result = await self._reserve(
-            keys=[RESERVATIONS_KEY, reservation.key, *(lv.key for lv in levels)], args=args
-        )
+        keys = [RESERVATIONS_KEY, reservation.key, *(lv.key for lv in levels)]
+        return reservation, keys, args
+
+    @staticmethod
+    def reserve_outcome(reservation: Reservation, result: list) -> Reservation | Rejection:
+        """Turn reserve.lua's reply into the reservation, or the level that refused it."""
         status = int(result[0])
         if status == 1:
             return reservation
         if status == 0:
             _, index, spent, reserved, limit = (int(x) for x in result)
-            return Rejection(levels[index - 1], spent, reserved, limit, estimate)
+            level = reservation.levels[index - 1]
+            return Rejection(level, spent, reserved, limit, reservation.amount)
         raise RuntimeError(f"reservation id collision: {reservation.id}")
 
-    async def settle(
+    async def reserve(
+        self, identity: Identity, estimate: int, now: datetime | None = None
+    ) -> Reservation | Rejection:
+        reservation, keys, args = self.reserve_call(identity, estimate, now)
+        return self.reserve_outcome(reservation, await self._reserve(keys=keys, args=args))
+
+    def settle_call(
         self,
         reservation: Reservation,
         actual: int,
         details: Mapping[str, str | int] | None = None,
-    ) -> SettleResult:
-        """Release the reservation and add ``actual``. Safe to call more than once.
-
-        Atomically with the settle, emits ``call_settled`` (with ``details`` as extra
-        fields: model, tokens, ...) and a ``threshold_crossed`` for every alert
-        threshold a level's ``spent`` reached for the first time.
-        """
+    ) -> tuple[list[str], list[str | int]]:
+        """settle.lua's keys and args (also used by finish.lua, app/call_scripts.py)."""
         if actual < 0:
             raise ValueError("actual cost must be >= 0")
         levels = reservation.levels
@@ -246,20 +255,30 @@ class BudgetClient:
         args += [reservation.run_id, reservation.agent or "", reservation.team or ""]
         for name, value in (details or {}).items():
             args += [name, value]
-        code = await self._settle(
-            keys=[
-                RESERVATIONS_KEY,
-                reservation.key,
-                STREAM_KEY,
-                *(lv.key for lv in levels),
-                *flags,
-                run_stats_key(reservation.run_id),
-            ],
-            args=args,
-        )
-        return {1: SettleResult.RELEASED, 0: SettleResult.GONE, 2: SettleResult.DUPLICATE}[
-            int(code)
+        keys = [
+            RESERVATIONS_KEY,
+            reservation.key,
+            STREAM_KEY,
+            *(lv.key for lv in levels),
+            *flags,
+            run_stats_key(reservation.run_id),
         ]
+        return keys, args
+
+    async def settle(
+        self,
+        reservation: Reservation,
+        actual: int,
+        details: Mapping[str, str | int] | None = None,
+    ) -> SettleResult:
+        """Release the reservation and add ``actual``. Safe to call more than once.
+
+        Atomically with the settle, emits ``call_settled`` (with ``details`` as extra
+        fields: model, tokens, ...) and a ``threshold_crossed`` for every alert
+        threshold a level's ``spent`` reached for the first time.
+        """
+        keys, args = self.settle_call(reservation, actual, details)
+        return SETTLE_RESULTS[int(await self._settle(keys=keys, args=args))]
 
     async def extend(self, reservation: Reservation) -> bool:
         """Push the reservation's expiry to now + TTL. False if it is already gone."""

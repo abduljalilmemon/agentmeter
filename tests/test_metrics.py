@@ -9,7 +9,7 @@ import pytest
 import redis
 from fastapi.testclient import TestClient
 
-from app.budget import BudgetClient
+from app.call_scripts import CallScripts
 from app.main import create_app
 from mock_upstream.main import app as mock_app
 from tests.conftest import make_settings
@@ -152,10 +152,10 @@ async def test_overhead_excludes_the_request_upload(redis_db: redis.Redis) -> No
 
 
 def test_settle_failures_counted(redis_db: redis.Redis, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def broken(self, reservation, actual, details=None):
+    async def broken(self, reservation, actual, details=None, **tool_call):
         raise redis.ConnectionError("down")
 
-    monkeypatch.setattr(BudgetClient, "settle", broken)
+    monkeypatch.setattr(CallScripts, "finish", broken)  # the settle the proxy runs
     with client() as c:
         assert post(c, "sf").status_code == 200
         assert sample(c, "am_settle_failures_total") == 1

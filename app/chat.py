@@ -18,8 +18,9 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
 from app import proxy
-from app.breaker import BreakerClient, GateResult
+from app.breaker import GateResult
 from app.budget import BudgetClient, Rejection, Reservation, SettleResult
+from app.call_scripts import CallScripts, Finished
 from app.config import MICRO_PER_USD, Settings
 from app.estimate import Estimate, EstimateError, count_text_tokens, estimate
 from app.identity import Identity
@@ -177,24 +178,53 @@ def breaker_open(identity: Identity, gate: GateResult) -> JSONResponse:
     return response
 
 
+@dataclass(frozen=True, slots=True)
+class ToolCallCheck:
+    """Ask the settle to run the response-side loop check (PLAN §3.2) too.
+
+    ``fingerprint`` is the response's first tool call, or None if it had none (which
+    breaks the streak). No check at all (None instead of this) for loop-exempt calls,
+    failed calls and cut streams: only a complete response says what the model decided.
+    """
+
+    fingerprint: str | None
+
+
+def tool_call_check(identity: Identity, call: tuple[str, Any] | None) -> ToolCallCheck | None:
+    if identity.loop_exempt:
+        return None
+    return ToolCallCheck(tool_call_fingerprint(*call) if call else None)
+
+
 class _Settlement:
     """Settles one reservation exactly once, even across cancellation."""
 
     def __init__(
         self,
-        budget: BudgetClient,
+        scripts: CallScripts,
         reservation: Reservation,
         ctx: CallContext,
         metrics: ProxyMetrics | None = None,
     ) -> None:
-        self._budget = budget
+        self._scripts = scripts
         self._reservation = reservation
         self._ctx = ctx
         self._metrics = metrics
         self.done = False
 
-    async def __call__(self, actual: int, how: str, tokens: tuple[int, int], **extra: Any) -> None:
-        """``tokens`` = the (prompt, completion) tokens ``actual`` was priced from."""
+    async def __call__(
+        self,
+        actual: int,
+        how: str,
+        tokens: tuple[int, int],
+        tool_call: ToolCallCheck | None = None,
+        **extra: Any,
+    ) -> None:
+        """``tokens`` = the (prompt, completion) tokens ``actual`` was priced from.
+
+        With ``tool_call``, the response-side loop check runs in the same script as the
+        settle (finish.lua): one Redis round trip for both.
+        """
         if self.done:
             return
         self.done = True
@@ -207,13 +237,22 @@ class _Settlement:
         }
         with anyio.CancelScope(shield=True):
             outcome: SettleResult | None = None
+            finished: Finished | None = None
             try:
-                outcome = await self._budget.settle(self._reservation, actual, details)
+                finished = await self._scripts.finish(
+                    self._reservation,
+                    actual,
+                    details,
+                    check_tool_call=tool_call is not None,
+                    tool_call=tool_call.fingerprint if tool_call else None,
+                )
+                outcome = finished.settle
             except (redis.RedisError, OSError):
                 if self._metrics is not None:
                     self._metrics.settle_failures.inc()
                 # The sweeper releases the reservation once it expires, but this call's
-                # cost is never added to `spent`: log enough to reconcile it by hand.
+                # cost is never added to `spent` (and its tool call isn't checked for a
+                # loop): log enough to reconcile it by hand.
                 log.error(
                     "settle failed: cost NOT recorded run_id=%s reservation_id=%s "
                     "actual_micro=%d how=%s",
@@ -223,9 +262,17 @@ class _Settlement:
                     how,
                     exc_info=True,
                 )
+        identity = self._ctx.identity
         if self._metrics is not None and outcome in (SettleResult.RELEASED, SettleResult.GONE):
-            identity = self._ctx.identity
             self._metrics.record_spend(identity.agent, identity.team, actual)
+        if finished is not None and finished.breaker_opened:
+            if self._metrics is not None:
+                self._metrics.record_trip("loop")
+            log.warning(
+                "breaker opened run_id=%s reason=loop source=response_tool_calls count=%d",
+                identity.run_id,
+                finished.tool_calls,
+            )
         # DEBUG, not INFO: one line per call cost measurable CPU under load, and the
         # call_settled event in am:events already records the same facts durably.
         # A failed settle is logged at ERROR above.
@@ -278,55 +325,31 @@ def _usage_from(body: dict[str, Any] | None) -> dict[str, Any] | None:
     return usage if isinstance(usage, dict) else None
 
 
-async def _track_tool_call(
-    breaker: BreakerClient,
-    identity: Identity,
-    call: tuple[str, Any] | None,
-    metrics: ProxyMetrics | None = None,
-) -> None:
-    """Response-side loop check (PLAN §3.2): K identical tool calls in a row open it."""
-    if identity.loop_exempt:
-        return
-    fingerprint = tool_call_fingerprint(*call) if call else None
-    with anyio.CancelScope(shield=True):
-        try:
-            count, opened = await breaker.record_tool_call(
-                identity.run_id, identity.agent, fingerprint, identity.team
-            )
-        except (redis.RedisError, OSError) as exc:
-            log.warning("tool-call loop check failed run_id=%s: %r", identity.run_id, exc)
-            return
-    if opened:
-        if metrics is not None:
-            metrics.record_trip("loop")
-        log.warning(
-            "breaker opened run_id=%s reason=loop source=response_tool_calls count=%d",
-            identity.run_id,
-            count,
-        )
-
-
 async def _settle_forwarded(
     settle: _Settlement,
     ctx: CallContext,
     forwarded: proxy.Forwarded,
-    breaker: BreakerClient | None = None,
-    metrics: ProxyMetrics | None = None,
+    check_tool_calls: bool = False,
 ) -> None:
     status = forwarded.response.status_code
     match forwarded.outcome:
         case proxy.Outcome.OK:
             body = _json_body(forwarded.response)
             tokens = ctx.usage_tokens(_usage_from(body))
+            check = None
+            if check_tool_calls:
+                check = tool_call_check(ctx.identity, first_tool_call(body))
             if tokens is None:
                 log.warning("2xx without usable usage; settling the estimate")
                 await settle(
-                    ctx.estimate_micro, "estimate:no_usage", ctx.worst_case_tokens, status=status
+                    ctx.estimate_micro,
+                    "estimate:no_usage",
+                    ctx.worst_case_tokens,
+                    check,
+                    status=status,
                 )
             else:
-                await settle(ctx.cost(*tokens), "usage", tokens, status=status)
-            if breaker is not None:
-                await _track_tool_call(breaker, ctx.identity, first_tool_call(body), metrics)
+                await settle(ctx.cost(*tokens), "usage", tokens, check, status=status)
         case proxy.Outcome.UPSTREAM_ERROR | proxy.Outcome.UNREACHABLE:
             await settle(0, forwarded.outcome.value, (0, 0), status=status)
         case proxy.Outcome.TIMEOUT:
@@ -374,18 +397,21 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
         return proxy.openai_error(400, str(exc), "invalid_request_error")
     ctx = CallContext(identity=identity, model=model, estimate=est, prices=prices)
 
-    # Breaker, step cap and request-loop check: one atomic script, before any reserve.
-    breaker: BreakerClient = request.app.state.breaker
+    # Breaker, step cap, request-loop check and budget reserve: one atomic script
+    # (admit.lua). A call the breaker refuses reserves nothing.
+    scripts: CallScripts = request.app.state.scripts
     fingerprint = None if identity.loop_exempt else request_fingerprint(body.get("messages"))
     try:
-        gate = await breaker.gate(identity.run_id, identity.agent, fingerprint, identity.team)
+        admitted = await scripts.admit(identity, fingerprint, est.micro)
     except (redis.RedisError, OSError):
-        log.exception("breaker check failed run_id=%s", identity.run_id)
+        log.exception("admission failed run_id=%s", identity.run_id)
+        # Fail closed: without Redis no breaker or budget can be enforced.
         return proxy.openai_error(
             503, "Budget store unavailable", "agentmeter_budget_unavailable", "budget_unavailable"
         )
     metrics: ProxyMetrics = request.app.state.metrics
-    if not gate.allowed:
+    if isinstance(admitted, GateResult):
+        gate = admitted
         request.state.am_reason = gate.reason
         if gate.opened_now and gate.reason:
             metrics.record_trip(gate.reason)
@@ -399,29 +425,21 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
             gate.repeats,
         )
         return breaker_open(identity, gate)
-
-    try:
-        reserved = await budget.reserve(identity, est.micro)
-    except (redis.RedisError, OSError):
-        log.exception("reserve failed run_id=%s", identity.run_id)
-        # Fail closed: without Redis no budget can be enforced.
-        return proxy.openai_error(
-            503, "Budget store unavailable", "agentmeter_budget_unavailable", "budget_unavailable"
-        )
-    if isinstance(reserved, Rejection):
-        request.state.am_reason, request.state.am_level = "budget", reserved.level.name
+    if isinstance(admitted, Rejection):
+        request.state.am_reason, request.state.am_level = "budget", admitted.level.name
         log.info(
             "budget exhausted run_id=%s level=%s spent=%d reserved=%d limit=%d estimate=%d",
             identity.run_id,
-            reserved.level.name,
-            reserved.spent,
-            reserved.reserved,
-            reserved.limit,
-            reserved.estimate,
+            admitted.level.name,
+            admitted.spent,
+            admitted.reserved,
+            admitted.limit,
+            admitted.estimate,
         )
-        return budget_exhausted(identity, reserved)
+        return budget_exhausted(identity, admitted)
+    reserved = admitted
 
-    settle = _Settlement(budget, reserved, ctx, metrics)
+    settle = _Settlement(scripts, reserved, ctx, metrics)
     url = f"{cfg.upstream.rstrip('/')}/chat/completions"
     client: httpx.AsyncClient = request.app.state.http
     try:
@@ -436,15 +454,15 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
                 params=request.query_params,
             )
             request.state.am_upstream_seconds = time.perf_counter() - started
-            await _settle_forwarded(settle, ctx, forwarded, breaker, metrics)
+            await _settle_forwarded(settle, ctx, forwarded, check_tool_calls=True)
             return forwarded.response
 
         async def on_finish(result: proxy.StreamResult) -> None:
             actual, how = ctx.stream_cost(result)
             tokens = ctx.stream_tokens(result)
-            await settle(actual, how, tokens, done=result.done, error=result.error)
-            if not result.cut:  # only a complete response says what the model decided
-                await _track_tool_call(breaker, identity, result.first_tool_call(), metrics)
+            # Only a complete response says what the model decided: no loop check on a cut.
+            check = None if result.cut else tool_call_check(identity, result.first_tool_call())
+            await settle(actual, how, tokens, check, done=result.done, error=result.error)
             await observer(ctx, result)
 
         started = time.perf_counter()
@@ -464,7 +482,7 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
         # Time to the upstream's response headers (the stream relay is not counted).
         request.state.am_upstream_seconds = time.perf_counter() - started
         if forwarded.outcome is not proxy.Outcome.STREAMING:
-            await _settle_forwarded(settle, ctx, forwarded, metrics=metrics)
+            await _settle_forwarded(settle, ctx, forwarded)
         return forwarded.response
     except BaseException:
         # Cancelled or crashed mid-call: we can't know the cost, so assume the worst case.

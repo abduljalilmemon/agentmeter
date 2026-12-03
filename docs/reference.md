@@ -321,7 +321,7 @@ Budget state in Redis (all values integer micro-USD):
 
 The breaker keys expire together with the run's budget key.
 
-The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, in [app/breaker.py](../app/breaker.py)), and `reserve`, `settle`, `extend` and `sweep`. Each runs atomically, so a settle and a sweep racing for the same reservation release it exactly once. The client and the full key documentation are in [app/budget.py](../app/budget.py). The sweeper loop is in [app/sweeper.py](../app/sweeper.py).
+The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, in [app/breaker.py](../app/breaker.py)), and `reserve`, `settle`, `extend` and `sweep`. Each runs atomically, so a settle and a sweep racing for the same reservation release it exactly once. The proxy runs them in pairs, so each call costs two Redis round trips: `admit` runs `gate` then `reserve` before the call is forwarded, and `finish` runs `settle` then `toolcall` after the response ([app/call_scripts.py](../app/call_scripts.py)). The pairs are built at startup from the same files, wrapped unchanged as Lua functions, so each check has one definition. The client and the full key documentation are in [app/budget.py](../app/budget.py). The sweeper loop is in [app/sweeper.py](../app/sweeper.py).
 
 ## Known limitations
 

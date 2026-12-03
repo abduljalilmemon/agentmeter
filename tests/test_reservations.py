@@ -21,6 +21,7 @@ from app.budget import (
     SettleResult,
     run_key,
 )
+from app.call_scripts import CallScripts
 from app.config import Settings
 from app.identity import Identity
 from app.main import create_app
@@ -518,10 +519,10 @@ def test_log_level_setting_controls_the_proxy_logs(
 def test_failed_settle_logs_error(
     redis_db: redis.Redis, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def broken_settle(self, reservation, actual, details=None):
+    async def broken_settle(self, reservation, actual, details=None, **tool_call):
         raise redis.ConnectionError("redis went away")
 
-    monkeypatch.setattr(BudgetClient, "settle", broken_settle)
+    monkeypatch.setattr(CallScripts, "finish", broken_settle)  # the settle the proxy runs
     from mock_upstream.main import app as mock_app
 
     app = create_app(make_settings(), upstream_transport=httpx.ASGITransport(app=mock_app))

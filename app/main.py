@@ -17,6 +17,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from app import proxy
 from app.breaker import BreakerClient
 from app.budget import BudgetClient
+from app.call_scripts import CallScripts
 from app.chat import StreamHook, handle_chat, log_stream_result
 from app.config import Settings, load_settings
 from app.estimate import encoding_for
@@ -65,6 +66,7 @@ def create_app(
         )
         app.state.budget = BudgetClient(app.state.redis, cfg)
         app.state.breaker = BreakerClient(app.state.redis, cfg)
+        app.state.scripts = CallScripts(app.state.redis, app.state.budget, app.state.breaker)
         app.state.http = proxy.create_client(cfg.upstream_timeout_seconds, upstream_transport)
         sweeper = asyncio.create_task(run_sweeper(app.state.budget, cfg.sweep_interval_seconds))
         try:

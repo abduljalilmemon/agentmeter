@@ -12,6 +12,10 @@ Keys (all expire with the run's budget key, ``now + run_ttl_seconds``):
 ``gate`` (gate.lua) runs before the budget reserve. ``record_tool_call`` (toolcall.lua)
 runs after a successful response. Both are atomic, so concurrent calls on any number of
 replicas see one count. ``reset`` clears all four keys and never touches budget keys.
+
+The proxy itself doesn't call ``gate`` and ``record_tool_call`` on their own: it runs
+gate.lua together with reserve.lua, and settle.lua together with toolcall.lua, as one
+script each (app/call_scripts.py), so a call costs two Redis round trips, not four.
 """
 
 from __future__ import annotations
@@ -89,6 +93,42 @@ class BreakerClient:
     def _expire_at(self) -> int:
         return int(time.time()) + self._settings.run_ttl_seconds
 
+    def gate_call(
+        self,
+        run_id: str,
+        agent: str | None,
+        fingerprint: str | None,
+        team: str | None = None,
+    ) -> tuple[list[str], list[int | str]]:
+        """gate.lua's keys and args (also used by admit.lua, app/call_scripts.py)."""
+        limits = self.limits(agent)
+        keys = [
+            breaker_key(run_id),
+            steps_key(run_id),
+            fingerprints_key(run_id),
+            run_key(run_id),
+            STREAM_KEY,
+            history_key(run_id),
+        ]
+        args: list[int | str] = [
+            limits.step_cap,
+            limits.repeat_threshold,
+            fingerprint or "",
+            self._expire_at(),
+            self._settings.events.stream_maxlen,
+            run_id,
+            agent or "",
+            team or "",
+        ]
+        return keys, args
+
+    @staticmethod
+    def gate_outcome(result: list) -> GateResult:
+        if int(result[0]) == 1:
+            return GateResult(True, None, 0, int(result[1]), int(result[2]), False)
+        _, reason, spent, steps, repeats, new = result
+        return GateResult(False, _s(reason), int(spent), int(steps), int(repeats), bool(int(new)))
+
     async def gate(
         self,
         run_id: str,
@@ -96,31 +136,34 @@ class BreakerClient:
         fingerprint: str | None,
         team: str | None = None,
     ) -> GateResult:
-        limits = self.limits(agent)
-        result = await self._gate(
-            keys=[
-                breaker_key(run_id),
-                steps_key(run_id),
-                fingerprints_key(run_id),
-                run_key(run_id),
-                STREAM_KEY,
-                history_key(run_id),
-            ],
-            args=[
-                limits.step_cap,
-                limits.repeat_threshold,
-                fingerprint or "",
-                self._expire_at(),
-                self._settings.events.stream_maxlen,
-                run_id,
-                agent or "",
-                team or "",
-            ],
-        )
-        if int(result[0]) == 1:
-            return GateResult(True, None, 0, int(result[1]), int(result[2]), False)
-        _, reason, spent, steps, repeats, new = result
-        return GateResult(False, _s(reason), int(spent), int(steps), int(repeats), bool(int(new)))
+        keys, args = self.gate_call(run_id, agent, fingerprint, team)
+        return self.gate_outcome(await self._gate(keys=keys, args=args))
+
+    def tool_call_call(
+        self,
+        run_id: str,
+        agent: str | None,
+        fingerprint: str | None,
+        team: str | None = None,
+    ) -> tuple[list[str], list[int | str]]:
+        """toolcall.lua's keys and args (also used by finish.lua, app/call_scripts.py)."""
+        keys = [
+            tool_calls_key(run_id),
+            breaker_key(run_id),
+            STREAM_KEY,
+            run_key(run_id),
+            history_key(run_id),
+        ]
+        args: list[int | str] = [
+            fingerprint or "",
+            self.limits(agent).consecutive_tool_calls,
+            self._expire_at(),
+            self._settings.events.stream_maxlen,
+            run_id,
+            agent or "",
+            team or "",
+        ]
+        return keys, args
 
     async def record_tool_call(
         self,
@@ -130,24 +173,8 @@ class BreakerClient:
         team: str | None = None,
     ) -> tuple[int, bool]:
         """Track the response tool-call streak. Returns (count in a row, breaker opened)."""
-        count, opened = await self._toolcall(
-            keys=[
-                tool_calls_key(run_id),
-                breaker_key(run_id),
-                STREAM_KEY,
-                run_key(run_id),
-                history_key(run_id),
-            ],
-            args=[
-                fingerprint or "",
-                self.limits(agent).consecutive_tool_calls,
-                self._expire_at(),
-                self._settings.events.stream_maxlen,
-                run_id,
-                agent or "",
-                team or "",
-            ],
-        )
+        keys, args = self.tool_call_call(run_id, agent, fingerprint, team)
+        count, opened = await self._toolcall(keys=keys, args=args)
         return int(count), bool(int(opened))
 
     async def reset(self, run_id: str) -> ResetResult:
