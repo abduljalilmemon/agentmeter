@@ -20,11 +20,13 @@ Before any money is reserved, one atomic Lua script ([app/lua/gate.lua](../app/l
 
 1. **Breaker OPEN:** the call is refused right away.
 2. **Step cap:** every call that gets past the breaker counts as a step. Call `step_cap + 1` opens the breaker with `reason=step_cap`.
-3. **Repeated request:** the last two messages are fingerprinted (sha256 of canonical JSON, with tool-call ids dropped and tool arguments re-serialized, so an agent re-sending the same tool call and the same failing result matches every turn). The `repeat_threshold`-th identical fingerprint in a run opens the breaker with `reason=loop`. Requests with fewer than two messages have no fingerprint.
+3. **Repeated request:** the last two messages are fingerprinted (sha256 of canonical JSON, with tool-call ids dropped and tool arguments re-serialized, so an agent re-sending the same tool call and the same failing result matches every turn). The `repeat_threshold`-th identical fingerprint in a run opens the breaker with `reason=loop`. Identical anywhere in the run, not only in a row, so a request cycle (A, B, A, B...) is caught too. Requests with fewer than two messages have no fingerprint.
+
+   Values that change every turn are masked first (`loop.mask_volatile`, on by default), so a loop that carries a fresh one still repeats: UUIDs, date-times (a date with a time), Unix timestamps (10-digit seconds or 13-digit milliseconds, 2001 to 2100) and hex strings of 16+ characters with a digit. Small numbers and plain dates are kept: `page=2` after `page=1`, or another day, is progress, not a loop.
 
 The call that opens the breaker is refused too, and a refused call reserves nothing and never reaches the upstream.
 
-After a successful response, the response side is checked as well. If the first tool call in the response (name plus canonical arguments) is the same as in the run's previous `consecutive_tool_calls - 1` responses, the breaker opens with `reason=loop` for the next call. A response without a tool call breaks the streak, and a cut stream doesn't count.
+After a successful response, the response side is checked as well. The run keeps its last responses' first tool calls (name plus canonical, masked arguments). When the latest ones are the same call repeated `consecutive_tool_calls` times in a row, or a cycle of up to `loop.max_cycle` calls (A, B, A, B... or A, B, C, A, B, C...) repeated that many times, the breaker opens with `reason=loop` for the next call; the `breaker_open` event carries `count` and `cycle`. A response without a tool call breaks every cycle, and a cut stream doesn't count.
 
 An OPEN breaker stays open until an admin resets it (see [Admin](#admin)) or the run's keys expire with its budget.
 
@@ -234,6 +236,7 @@ loop:
   repeat_threshold: 3
   step_cap: 50
   consecutive_tool_calls: 3
+  max_cycle: 3
   agents:            # per-agent overrides (X-AM-Agent), e.g. for a legitimate poller
     status-poller: {repeat_threshold: 20, step_cap: 500}
 alerts:
@@ -265,8 +268,10 @@ events:
 | `sweep_interval_seconds` | `30` | How often each replica sweeps expired reservations (up to 100 per batch). |
 | `loop.repeat_threshold` | `3` | The same request fingerprint this many times in a run opens the breaker (`loop`). At least 2. |
 | `loop.step_cap` | `50` | Calls allowed per run; call `step_cap + 1` opens the breaker (`step_cap`). |
-| `loop.consecutive_tool_calls` | `3` | The same tool call in this many responses in a row opens the breaker (`loop`) for the next call. At least 2. |
-| `loop.agents.<name>` | none | Overrides of the three `loop` values above for one agent. |
+| `loop.consecutive_tool_calls` | `3` | The same tool call in this many responses in a row, or a cycle of tool calls repeated this many times, opens the breaker (`loop`) for the next call. At least 2. |
+| `loop.max_cycle` | `3` | The longest cycle of response tool calls looked for (1 to 10). `1` only catches the same call in a row. |
+| `loop.mask_volatile` | `true` | Mask UUIDs, date-times, Unix timestamps and long hex ids in loop fingerprints. Global only. |
+| `loop.agents.<name>` | none | Overrides of `repeat_threshold`, `step_cap`, `consecutive_tool_calls` and `max_cycle` for one agent. |
 | `log_level` | `INFO` | Log level of the proxy and the alert worker: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (any case). `DEBUG` adds one `settled` line per call. |
 | `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`. Unset or empty disables the endpoint (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
 | `alerts.thresholds` | `[0.5, 0.75, 0.9]` | Alert thresholds as ratios, stored as integer basis points. Strictly increasing, finer than 1 bp is rejected. |
@@ -318,7 +323,7 @@ Budget state in Redis (all values integer micro-USD):
 | `am:brk:{run_id}` | the run's breaker; present means OPEN: `reason`, `source`, `steps`, `opened_ms` |
 | `am:steps:{run_id}` | the run's step count |
 | `am:fp:{run_id}` | request fingerprint → times seen |
-| `am:tc:{run_id}` | the response tool-call streak: last fingerprint and count in a row |
+| `am:tch:{run_id}` | the run's last response tool-call fingerprints, newest first (a list of at most `consecutive_tool_calls × max_cycle`). The older `am:tc:{run_id}` hash is no longer written; it expires, and a reset deletes it. |
 | `am:alert:{level}:{id}:{bp}` | one-shot flag of a threshold that has fired; expires with its budget key |
 | `am:events` | the event stream (consumer group `am:alerts`) |
 | `am:alerts:dead` | alerts that failed `alerts.max_attempts` times |
@@ -339,7 +344,7 @@ The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, 
 - **A stream whose reservation is reclaimed is ended:** if a stream's heartbeat finds its reservation gone (Redis unreachable from that replica for longer than `reservation_ttl_seconds`), the stream ends with an `agentmeter_reservation_lost` error event at the next upstream chunk and settles from what was relayed.
 - **Reclaiming takes time:** a crashed call's reservation is held until `reservation_ttl_seconds` has passed and the next sweep runs. That blocks budget for up to an hour by default; it never allows overspend.
 - **Reasoning models must be listed:** AgentMeter injects `max_completion_tokens` only for models in `max_completion_tokens_models`. A new reasoning model that isn't listed gets `max_tokens` and the provider rejects the call. Add it to the list, or set `max_completion_tokens` in the request yourself. A limit the client sets is never renamed.
-- **Loop detection is heuristic:** only the last two messages and the first tool call of a response are compared. A loop that alternates between three or more states, or varies an argument each time (a counter, a timestamp), is not detected; the step cap is the backstop for those. Polling agents that legitimately repeat should send `X-AM-Loop-Exempt: true` or get a per-agent override.
+- **Loop detection is heuristic:** only the last two messages of a request and the first tool call of a response are compared. Response-side cycles longer than `max_cycle`, and loops that change a small number or a word each turn (a counter, `attempt 3`), aren't detected: masking those would make pagination look like a loop. The step cap is the backstop. Polling agents that legitimately repeat should send `X-AM-Loop-Exempt: true` or get a per-agent override.
 - **Breaker state is per run only:** there is no agent-wide or team-wide breaker, and an OPEN breaker never closes on its own (no half-open state) before its keys expire with the run.
 - **Alerts are at least once:** if the worker dies after the webhook accepted a post but before the `XACK`, that alert is posted again. An alert that keeps failing is retried every `retry_idle_seconds` up to `max_attempts` deliveries, then dead-lettered; an entry trimmed from the stream by `MAXLEN` while still pending is dropped.
 - **No alerts for reserved money:** thresholds are measured on `spent` only, so a burst of large in-flight reservations alerts only once those calls settle.

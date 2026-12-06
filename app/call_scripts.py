@@ -42,8 +42,9 @@ def compose(main: str, *parts: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Finished:
     settle: SettleResult
-    tool_calls: int | None  # identical tool calls in a row; None when not checked
+    tool_calls: int | None  # repetitions of the latest tool-call cycle; None: not checked
     breaker_opened: bool  # this response's tool call opened the breaker
+    tool_call_cycle: int = 0  # calls per cycle (1: the same call in a row)
 
 
 class CallScripts:
@@ -105,4 +106,5 @@ class CallScripts:
         settled = SETTLE_RESULTS[int(reply[0])]
         if not check_tool_call:
             return Finished(settled, None, False)
-        return Finished(settled, int(reply[1]), bool(int(reply[2])))
+        streak = self._breaker.tool_call_outcome(reply[1:])
+        return Finished(settled, streak.count, streak.opened, streak.cycle)

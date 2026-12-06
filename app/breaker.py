@@ -7,7 +7,8 @@ Keys (all expire with the run's budget key, ``now + run_ttl_seconds``):
                         steps, opened_ms
     am:steps:{run_id}   calls that passed the breaker check (step_cap + 1 opens it)
     am:fp:{run_id}      hash: request fingerprint -> times seen (repeat_threshold opens)
-    am:tc:{run_id}      the response tool-call streak: last fp + count in a row
+    am:tch:{run_id}     the run's last response tool-call fingerprints (a list, newest
+                        first): the same call, or a cycle of calls, repeated opens it
 
 ``gate`` (gate.lua) runs before the budget reserve. ``record_tool_call`` (toolcall.lua)
 runs after a successful response. Both are atomic, so concurrent calls on any number of
@@ -49,6 +50,13 @@ def fingerprints_key(run_id: str) -> str:
 
 
 def tool_calls_key(run_id: str) -> str:
+    """The response tool-call history (toolcall.lua). A list, under a new name: the old
+    ``am:tc:{run}`` was a hash, and replicas on the old code may still write it."""
+    return f"am:tch:{run_id}"
+
+
+def legacy_tool_calls_key(run_id: str) -> str:
+    """The pre-cycle streak (a hash). Only deleted by ``reset``; otherwise it expires."""
     return f"am:tc:{run_id}"
 
 
@@ -72,6 +80,13 @@ class GateResult:
     steps: int
     repeats: int  # times this request's fingerprint has been seen, this call included
     opened_now: bool  # this call opened the breaker
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallResult:
+    count: int  # repetitions in a row of the latest cycle of tool calls
+    opened: bool  # this response's tool call opened the breaker
+    cycle: int  # calls per cycle (1: the same call repeated; 0: no tool call)
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,16 +169,23 @@ class BreakerClient:
             run_key(run_id),
             history_key(run_id),
         ]
+        limits = self.limits(agent)
         args: list[int | str] = [
             fingerprint or "",
-            self.limits(agent).consecutive_tool_calls,
+            limits.consecutive_tool_calls,
             self._expire_at(),
             self._settings.events.stream_maxlen,
             run_id,
             agent or "",
             team or "",
+            limits.max_cycle,
         ]
         return keys, args
+
+    @staticmethod
+    def tool_call_outcome(result: list) -> ToolCallResult:
+        count, opened, cycle = (int(x) for x in result)
+        return ToolCallResult(count, bool(opened), cycle)
 
     async def record_tool_call(
         self,
@@ -171,11 +193,10 @@ class BreakerClient:
         agent: str | None,
         fingerprint: str | None,
         team: str | None = None,
-    ) -> tuple[int, bool]:
-        """Track the response tool-call streak. Returns (count in a row, breaker opened)."""
+    ) -> ToolCallResult:
+        """Record the response's tool call and check the history for a repeated cycle."""
         keys, args = self.tool_call_call(run_id, agent, fingerprint, team)
-        count, opened = await self._toolcall(keys=keys, args=args)
-        return int(count), bool(int(opened))
+        return self.tool_call_outcome(await self._toolcall(keys=keys, args=args))
 
     async def reset(self, run_id: str) -> ResetResult:
         """Close the breaker and forget the step count and fingerprints (not the money)."""
@@ -186,7 +207,7 @@ class BreakerClient:
         async with self._redis.pipeline(transaction=True) as pipe:
             pipe.hgetall(breaker_key(run_id))
             pipe.get(steps_key(run_id))
-            pipe.delete(*keys, tool_calls_key(run_id))
+            pipe.delete(*keys, tool_calls_key(run_id), legacy_tool_calls_key(run_id))
             pipe.rpush(history_key(run_id), entry)
             pipe.ltrim(history_key(run_id), -HISTORY_LEN, -1)
             pipe.expireat(history_key(run_id), self._expire_at())

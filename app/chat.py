@@ -191,10 +191,12 @@ class ToolCallCheck:
     fingerprint: str | None
 
 
-def tool_call_check(identity: Identity, call: tuple[str, Any] | None) -> ToolCallCheck | None:
+def tool_call_check(
+    identity: Identity, call: tuple[str, Any] | None, mask: bool = True
+) -> ToolCallCheck | None:
     if identity.loop_exempt:
         return None
-    return ToolCallCheck(tool_call_fingerprint(*call) if call else None)
+    return ToolCallCheck(tool_call_fingerprint(*call, mask=mask) if call else None)
 
 
 class _Settlement:
@@ -274,9 +276,10 @@ class _Settlement:
             if self._metrics is not None:
                 self._metrics.record_trip("loop")
             log.warning(
-                "breaker opened run_id=%s reason=loop source=response_tool_calls count=%d",
+                "breaker opened run_id=%s reason=loop source=response_tool_calls count=%d cycle=%d",
                 identity.run_id,
                 finished.tool_calls,
+                finished.tool_call_cycle,
             )
         # DEBUG, not INFO: one line per call cost measurable CPU under load, and the
         # call_settled event in am:events already records the same facts durably.
@@ -335,6 +338,7 @@ async def _settle_forwarded(
     ctx: CallContext,
     forwarded: proxy.Forwarded,
     check_tool_calls: bool = False,
+    mask: bool = True,
 ) -> None:
     status = forwarded.response.status_code
     match forwarded.outcome:
@@ -343,7 +347,7 @@ async def _settle_forwarded(
             tokens = ctx.usage_tokens(_usage_from(body))
             check = None
             if check_tool_calls:
-                check = tool_call_check(ctx.identity, first_tool_call(body))
+                check = tool_call_check(ctx.identity, first_tool_call(body), mask)
             if tokens is None:
                 log.warning("2xx without usable usage; settling the estimate")
                 await settle(
@@ -411,7 +415,10 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
     # Breaker, step cap, request-loop check and budget reserve: one atomic script
     # (admit.lua). A call the breaker refuses reserves nothing.
     scripts: CallScripts = request.app.state.scripts
-    fingerprint = None if identity.loop_exempt else request_fingerprint(body.get("messages"))
+    mask = cfg.loop.mask_volatile
+    fingerprint = (
+        None if identity.loop_exempt else request_fingerprint(body.get("messages"), mask=mask)
+    )
     try:
         admitted = await scripts.admit(identity, fingerprint, est.micro)
     except (redis.RedisError, OSError):
@@ -465,14 +472,16 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
                 params=request.query_params,
             )
             request.state.am_upstream_seconds = time.perf_counter() - started
-            await _settle_forwarded(settle, ctx, forwarded, check_tool_calls=True)
+            await _settle_forwarded(settle, ctx, forwarded, check_tool_calls=True, mask=mask)
             return forwarded.response
 
         async def on_finish(result: proxy.StreamResult) -> None:
             actual, how = ctx.stream_cost(result)
             tokens = ctx.stream_tokens(result)
             # Only a complete response says what the model decided: no loop check on a cut.
-            check = None if result.cut else tool_call_check(identity, result.first_tool_call())
+            check = (
+                None if result.cut else tool_call_check(identity, result.first_tool_call(), mask)
+            )
             await settle(actual, how, tokens, check, done=result.done, error=result.error)
             await observer(ctx, result)
 

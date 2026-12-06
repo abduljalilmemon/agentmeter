@@ -95,7 +95,7 @@ flowchart LR
 The breaker opens when:
 
 - **The same request comes 3 times** in one run (the agent keeps sending the same thing and getting the same result).
-- **The model asks for the same tool call 3 times in a row.**
+- **The model asks for the same tool call 3 times in a row,** or goes round in a small circle of tool calls (A, B, A, B, A, B).
 - **The run makes more than 50 calls** (the step cap, a safety net for loops the other two checks miss).
 
 All three numbers can be changed, for everyone or for one agent. An agent that's *meant* to repeat (one that checks a status every minute, say) can send `X-AM-Loop-Exempt: true`.
@@ -183,7 +183,7 @@ budgets:
 loop:
   repeat_threshold: 3                 # same request this many times: stop
   step_cap: 50                        # more calls than this: stop
-  consecutive_tool_calls: 3           # same tool call this many times in a row: stop
+  consecutive_tool_calls: 3           # same tool call (or circle of calls) this many times: stop
 alerts:
   thresholds: [0.5, 0.75, 0.9]
   webhook_url: ${ALERT_WEBHOOK}
@@ -198,7 +198,7 @@ Any setting can also be set with an environment variable, such as `AGENTMETER_UP
 - **It's not a full AI gateway.** No routing between models, no caching, no key storage. If you need those, you can put a gateway such as LiteLLM *behind* AgentMeter.
 - **Only chat completions** (`/v1/chat/completions`) go through it, with or without streaming.
 - **It errs on the safe side.** Prompt-cache discounts are ignored, so recorded spend can be a bit higher than your bill, never lower. Images are counted by the model's own rules when you give its `image` formula in the settings (as large as they could be, when the size is unknown); without one they get a fixed count, which can be too low for big images.
-- **Loop detection is a best guess.** A loop that changes something each time (a counter, a timestamp) isn't caught; the 50-call cap stops it instead.
+- **Loop detection is a best guess.** Values that change every turn, like timestamps and request IDs, are ignored when comparing, so those loops are caught. A loop that only changes a small number each time (`attempt 3`, `attempt 4`) isn't, because that would make normal paging look like a loop; the 50-call cap stops it instead.
 - **If Redis is down, calls are refused** (status 503), because no budget can be checked.
 
 The full list is in [Known limitations](docs/reference.md#known-limitations).

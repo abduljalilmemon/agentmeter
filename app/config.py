@@ -115,12 +115,16 @@ class Budgets(_Model):
     teams: dict[str, TeamBudget] = Field(default_factory=dict)
 
 
+MAX_CYCLE_LIMIT = 10  # the history kept is consecutive_tool_calls x max_cycle entries
+
+
 class LoopOverride(_Model):
     """Per-agent loop settings (PLAN §9: legitimate polling agents need looser limits)."""
 
     repeat_threshold: int | None = Field(default=None, ge=2)
     step_cap: int | None = Field(default=None, ge=1)
     consecutive_tool_calls: int | None = Field(default=None, ge=2)
+    max_cycle: int | None = Field(default=None, ge=1, le=MAX_CYCLE_LIMIT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +132,7 @@ class LoopLimits:
     repeat_threshold: int
     step_cap: int
     consecutive_tool_calls: int
+    max_cycle: int = 3
 
 
 class LoopConfig(_Model):
@@ -135,8 +140,13 @@ class LoopConfig(_Model):
     repeat_threshold: int = Field(default=3, ge=2)
     # Calls allowed per run; call step_cap + 1 opens the breaker (step_cap).
     step_cap: int = Field(default=50, ge=1)
-    # The same tool call in this many responses in a row opens the breaker (loop).
+    # The same tool call in this many responses in a row opens the breaker (loop); so does
+    # a cycle of up to max_cycle tool calls (A, B, A, B, ...) repeated this many times.
     consecutive_tool_calls: int = Field(default=3, ge=2)
+    max_cycle: int = Field(default=3, ge=1, le=MAX_CYCLE_LIMIT)
+    # Mask UUIDs, date-times, Unix timestamps and long hex ids in loop fingerprints, so a
+    # loop that carries a fresh value each turn still repeats (app/loops.py).
+    mask_volatile: bool = True
     agents: dict[str, LoopOverride] = Field(default_factory=dict)
 
     def limits_for(self, agent: str | None) -> LoopLimits:
@@ -147,7 +157,10 @@ class LoopConfig(_Model):
             return value if value is not None else getattr(self, name)
 
         return LoopLimits(
-            pick("repeat_threshold"), pick("step_cap"), pick("consecutive_tool_calls")
+            pick("repeat_threshold"),
+            pick("step_cap"),
+            pick("consecutive_tool_calls"),
+            pick("max_cycle"),
         )
 
 

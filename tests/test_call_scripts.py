@@ -102,7 +102,7 @@ async def test_admit_budget_rejection_still_counts_the_step(clients: Clients, re
 
 
 async def test_finish_without_a_check_leaves_the_streak_alone(clients: Clients, redis_db) -> None:
-    redis_db.hset(tool_calls_key("r1"), mapping={"fp": "t", "count": 2})
+    redis_db.rpush(tool_calls_key("r1"), "t", "t")
     resv = await clients.scripts.admit(ident(), None, 300)
     finished = await clients.scripts.finish(resv, 42)
     assert (finished.settle, finished.tool_calls, finished.breaker_opened) == (
@@ -110,7 +110,7 @@ async def test_finish_without_a_check_leaves_the_streak_alone(clients: Clients, 
         None,
         False,
     )
-    assert redis_db.hgetall(tool_calls_key("r1")) == {"fp": "t", "count": "2"}
+    assert redis_db.lrange(tool_calls_key("r1"), 0, -1) == ["t", "t"]
     assert redis_db.hget(run_key("r1"), "spent") == "42"
 
 
@@ -130,7 +130,7 @@ async def test_finish_opens_the_breaker_on_the_kth_identical_tool_call(
 
 
 async def test_finish_without_a_tool_call_breaks_the_streak(clients: Clients, redis_db) -> None:
-    redis_db.hset(tool_calls_key("r1"), mapping={"fp": "t", "count": 2})
+    redis_db.rpush(tool_calls_key("r1"), "t", "t")
     resv = await clients.scripts.admit(ident(), None, 300)
     finished = await clients.scripts.finish(resv, 1, check_tool_call=True, tool_call=None)
     assert (finished.tool_calls, finished.breaker_opened) == (0, False)
@@ -198,7 +198,7 @@ def _state(r: redis.Redis, run: str) -> dict:
         "budget": r.hgetall(run_key(run)),
         "steps": r.get(steps_key(run)),
         "fingerprints": r.hgetall(fingerprints_key(run)),
-        "streak": r.hgetall(tool_calls_key(run)),
+        "streak": r.lrange(tool_calls_key(run), 0, -1),
         "breaker": breaker,
         "history": history,
         "stats": r.hgetall(run_stats_key(run)),

@@ -10,7 +10,7 @@
 --
 -- Returns
 --   {settle code}                  no tool-call check was asked for
---   {settle code, count, opened}   with toolcall.lua's reply
+--   {settle code, count, opened, cycle}   with toolcall.lua's reply
 --
 -- The effects are exactly those of running the two scripts one after the other. The
 -- tool-call check runs whatever settle returns (also for a duplicate settle), and its
@@ -30,4 +30,4 @@ if #KEYS == nkeys then
   return {code}
 end
 local streak = toolcall(slice(KEYS, nkeys + 1, #KEYS), slice(ARGV, 3 + nargs, #ARGV))
-return {code, streak[1], streak[2]}
+return {code, streak[1], streak[2], streak[3]}

@@ -168,7 +168,7 @@ def test_tool_call_streak_resets_on_a_different_call(
                 monkeypatch.delenv("MOCK_TOOL_CALL")  # a text answer
             assert chat(c, two(i), run="streak").status_code == 200
     assert not redis_db.exists(breaker_key("streak"))
-    assert redis_db.hget(tool_calls_key("streak"), "count") == "1"
+    assert redis_db.llen(tool_calls_key("streak")) == 1  # the text answer cleared it
 
 
 def test_cut_stream_does_not_count_as_a_tool_call(

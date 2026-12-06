@@ -12,15 +12,60 @@ Normalization makes logically identical requests hash the same:
 - the whole structure is dumped with sorted keys and compact separators
 
 Response side: a sha256 of the first tool call's name and canonical arguments.
+
+Volatile values are masked in both (``mask=True``, the ``loop.mask_volatile`` setting), so a
+loop whose messages carry a fresh value each turn still repeats:
+- UUIDs, e.g. a request id in a tool's error message
+- date-times (an ISO 8601 date with a time, e.g. ``2026-12-06T10:15:00Z``)
+- Unix timestamps: 10-digit seconds or 13-digit milliseconds between 2001 and 2100
+- hex strings of 16 or more characters with a digit in them (trace ids, hashes)
+Small numbers are kept on purpose: masking them would make pagination (page=1, 2, 3...)
+or a changing quantity look like a loop. A loop on a small counter is left to the step
+cap. Plain dates (2026-12-06) are kept too: asking about another day is progress.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 _DROPPED_KEYS = frozenset({"id", "tool_call_id", "index"})
+
+_UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+_DATETIME = r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?"
+_HEX_ID = r"(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{16,}"
+_EPOCH = r"(?:[1-3]\d{9}|[1-3]\d{12}|4[01]\d{8}|4[01]\d{11})"  # 2001..2100, s or ms
+_VOLATILE = re.compile(
+    rf"(?<![0-9A-Za-z])(?:(?P<uuid>{_UUID})|(?P<datetime>{_DATETIME})"
+    rf"|(?P<epoch>{_EPOCH})|(?P<hex>{_HEX_ID}))(?![0-9A-Za-z])"
+)
+_EPOCH_S = (1_000_000_000, 4_102_444_800)  # 2001-09-09 .. 2100-01-01
+
+
+def _mask_text(value: str) -> str:
+    return _VOLATILE.sub(lambda m: f"<{m.lastgroup}>", value)
+
+
+def _is_epoch(value: int) -> bool:
+    low, high = _EPOCH_S
+    return low <= value < high or low * 1000 <= value < high * 1000
+
+
+def mask_volatile(value: Any) -> Any:
+    """``value`` with UUIDs, date-times, Unix timestamps and long hex ids replaced."""
+    if isinstance(value, str):
+        return _mask_text(value)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return "<epoch>" if _is_epoch(value) else value
+    if isinstance(value, dict):
+        return {k: mask_volatile(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_volatile(v) for v in value]
+    return value
 
 
 def _canonical(value: Any) -> str:
@@ -83,19 +128,23 @@ def normalize_message(message: Any) -> Any:
     return out
 
 
-def request_fingerprint(messages: Any) -> str | None:
+def request_fingerprint(messages: Any, mask: bool = True) -> str | None:
     """Fingerprint of the last two messages, or None if there are fewer than two."""
     if not isinstance(messages, list) or len(messages) < 2:
         return None
-    last_two = [normalize_message(m) for m in messages[-2:]]
+    last_two: Any = [normalize_message(m) for m in messages[-2:]]
+    if mask:
+        last_two = mask_volatile(last_two)
     return hashlib.sha256(_canonical(last_two).encode()).hexdigest()
 
 
-def tool_call_fingerprint(name: Any, arguments: Any) -> str | None:
+def tool_call_fingerprint(name: Any, arguments: Any, mask: bool = True) -> str | None:
     """Fingerprint of one tool call (name + canonical arguments)."""
     if not isinstance(name, str) or not name:
         return None
-    value = {"name": name, "arguments": canonical_arguments(arguments)}
+    value: Any = {"name": name, "arguments": canonical_arguments(arguments)}
+    if mask:
+        value = mask_volatile(value)
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
 
 
