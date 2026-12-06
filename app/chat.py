@@ -26,7 +26,8 @@ from app.estimate import Estimate, EstimateError, count_text_tokens, estimate
 from app.identity import Identity
 from app.loops import first_tool_call, request_fingerprint, tool_call_fingerprint
 from app.metrics import ProxyMetrics
-from app.pricing import PriceTable, UnknownModel
+from app.pricing import PriceTable, UnknownModel, model_matches
+from app.settle_retry import SettleRetries
 
 log = logging.getLogger("agentmeter")
 
@@ -205,8 +206,10 @@ class _Settlement:
         reservation: Reservation,
         ctx: CallContext,
         metrics: ProxyMetrics | None = None,
+        retries: SettleRetries | None = None,
     ) -> None:
         self._scripts = scripts
+        self._retries = retries
         self._reservation = reservation
         self._ctx = ctx
         self._metrics = metrics
@@ -247,21 +250,23 @@ class _Settlement:
                     tool_call=tool_call.fingerprint if tool_call else None,
                 )
                 outcome = finished.settle
-            except (redis.RedisError, OSError):
-                if self._metrics is not None:
-                    self._metrics.settle_failures.inc()
-                # The sweeper releases the reservation once it expires, but this call's
-                # cost is never added to `spent` (and its tool call isn't checked for a
-                # loop): log enough to reconcile it by hand.
-                log.error(
-                    "settle failed: cost NOT recorded run_id=%s reservation_id=%s "
-                    "actual_micro=%d how=%s",
-                    self._ctx.identity.run_id,
-                    self._reservation.id,
-                    actual,
-                    how,
-                    exc_info=True,
-                )
+            except (redis.RedisError, OSError) as exc:
+                if self._retries is not None:
+                    # Retried in the background (settle only: the tool-call check isn't
+                    # safe to repeat, so this call's tool call goes unchecked).
+                    self._retries.add(self._reservation, actual, details, exc)
+                else:
+                    if self._metrics is not None:
+                        self._metrics.settle_failures.inc()
+                    log.error(
+                        "settle failed: cost NOT recorded run_id=%s reservation_id=%s "
+                        "actual_micro=%d how=%s",
+                        self._ctx.identity.run_id,
+                        self._reservation.id,
+                        actual,
+                        how,
+                        exc_info=True,
+                    )
         identity = self._ctx.identity
         if self._metrics is not None and outcome in (SettleResult.RELEASED, SettleResult.GONE):
             self._metrics.record_spend(identity.agent, identity.team, actual)
@@ -378,9 +383,15 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
         return proxy.openai_error(400, "model is required", "invalid_request_error")
     streaming = bool(body.get("stream"))
 
-    # Cap the upstream at exactly what we estimate when the client sets no limit.
+    # Cap the upstream at exactly what we estimate when the client sets no limit. Reasoning
+    # models reject max_tokens, so they get the newer max_completion_tokens instead.
     if body.get("max_tokens") is None and body.get("max_completion_tokens") is None:
-        body = {**body, "max_tokens": cfg.default_max_tokens}
+        limit_key = (
+            "max_completion_tokens"
+            if any(model_matches(model, name) for name in cfg.max_completion_tokens_models)
+            else "max_tokens"
+        )
+        body = {**body, limit_key: cfg.default_max_tokens}
         raw = b""  # body changed: must be re-serialized
     if streaming:
         try:
@@ -439,7 +450,7 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
         return budget_exhausted(identity, admitted)
     reserved = admitted
 
-    settle = _Settlement(scripts, reserved, ctx, metrics)
+    settle = _Settlement(scripts, reserved, ctx, metrics, request.app.state.settle_retries)
     url = f"{cfg.upstream.rstrip('/')}/chat/completions"
     client: httpx.AsyncClient = request.app.state.http
     try:

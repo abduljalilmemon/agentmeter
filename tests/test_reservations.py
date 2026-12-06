@@ -528,9 +528,17 @@ def test_failed_settle_logs_error(
     app = create_app(make_settings(), upstream_transport=httpx.ASGITransport(app=mock_app))
     with caplog.at_level("INFO", logger="agentmeter"), TestClient(app) as c:
         resp = c.post("/v1/chat/completions", json=REQUEST, headers={"X-AM-Run-Id": "nosettle"})
-    assert resp.status_code == 200  # the caller still gets its answer
+        assert resp.status_code == 200  # the caller still gets its answer
+        # First a WARNING: the settle is retried in the background.
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
+        (queued,) = [r for r in caplog.records if "retrying in the background" in r.getMessage()]
+        assert queued.levelname == "WARNING"
+        assert "run_id=nosettle" in queued.getMessage()
+        assert "actual_micro=14" in queued.getMessage()
+    # Still failing at shutdown: given up, with the ERROR that allows reconciling by hand.
     errors = [r for r in caplog.records if r.levelname == "ERROR"]
     assert len(errors) == 1
     assert "cost NOT recorded" in errors[0].getMessage()
     assert "actual_micro=14" in errors[0].getMessage()
+    assert "(shutting down)" in errors[0].getMessage()
     assert errors[0].exc_info is not None

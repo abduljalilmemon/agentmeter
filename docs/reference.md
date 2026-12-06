@@ -33,7 +33,7 @@ An OPEN breaker stays open until an admin resets it (see [Admin](#admin)) or the
 1. **Estimate the worst case:**
    - Input: prompt tokens, counted with tiktoken.
    - Output: `max_completion_tokens`, else `max_tokens`, else `default_max_tokens`, multiplied by `n`.
-   - If the client sets no limit, the proxy injects `max_tokens = default_max_tokens`, so the upstream can't exceed the estimate.
+   - If the client sets no limit, the proxy injects `max_tokens = default_max_tokens`, so the upstream can't exceed the estimate. Models listed in `max_completion_tokens_models` (OpenAI's reasoning models, which reject `max_tokens`) get `max_completion_tokens` instead.
 2. **Reserve:** one Lua script checks `spent + reserved + estimate <= limit` at every level (run, agent, team) and reserves only if all of them pass.
 3. **Forward** to the upstream. Streaming is supported, with `stream_options.include_usage` injected.
 4. **Settle:** release the reservation and add the actual cost from `usage`:
@@ -41,6 +41,7 @@ An OPEN breaker stays open until an admin resets it (see [Admin](#admin)) or the
    - **Read timeout:** settles the full estimate, because the provider may have billed it.
    - **Cut stream:** settles the estimated input plus a tiktoken count of the streamed output.
    - **Client disconnects mid-stream before usage arrives:** settles the full estimate, because the upstream may have kept generating tokens the proxy never saw.
+   - **The settle itself fails** (Redis unreachable): it is retried in the background, with backoff, for up to half of `reservation_ttl_seconds` (see [Known limitations](#known-limitations)).
 5. **Reclaim:** a sweeper on every replica releases reservations whose calls never settled (a crash, a killed replica). A live stream sends a heartbeat that keeps its reservation from being swept, however long it runs.
 
 Money is stored as integer micro-USD everywhere, and costs round up, never down.
@@ -113,7 +114,7 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 
 All values are strings: money in integer micro-USD, thresholds in integer basis points. The stream is capped with `XADD MAXLEN ~ events.stream_maxlen`.
 
-`call_settled` is the per-call record. The proxy's own `settled run_id=...` log line carries the same facts and is logged at DEBUG, as is the per-stream `stream result run_id=...` line, so neither appears at the default `log_level` of INFO (writing one line per call cost measurable CPU under load). Set `log_level: DEBUG` (or `AGENTMETER_LOG_LEVEL=DEBUG`) to see them. A settle that fails is still logged at ERROR.
+`call_settled` is the per-call record. The proxy's own `settled run_id=...` log line carries the same facts and is logged at DEBUG, as is the per-stream `stream result run_id=...` line, so neither appears at the default `log_level` of INFO (writing one line per call cost measurable CPU under load). Set `log_level: DEBUG` (or `AGENTMETER_LOG_LEVEL=DEBUG`) to see them. A settle that fails is logged at WARNING and retried in the background; one that is given up on is logged at ERROR.
 
 **Thresholds fire once.** After a settle adds its cost, the script checks every level the call touched against every threshold: `spent * 10000 >= limit * threshold_bp`, measured on `spent`, not `spent + reserved`. The check uses integers only and stays exact for any limit below 2^53 µUSD. A crossing is written only if `SET NX` on its flag (`am:alert:run:{id}:5000`, `am:alert:agent:{name}:{day}:7500`, ...) succeeds, so each (level, threshold) fires exactly once, however many replicas settle at the same moment. A flag expires with its budget key: the run TTL, or the end of the agent's day or team's month plus grace. A single call that jumps from 40% to 95% fires 50, 75 and 90 together.
 
@@ -146,7 +147,8 @@ Every proxy replica serves `GET /metrics`, and the alert worker serves its own o
 | `am_breaker_trips_total` | counter | `reason` (`loop`, `step_cap`) | Breaker openings, counted once when a breaker opens, not for each call it then refuses. |
 | `am_proxy_overhead_seconds` | histogram | `outcome` (`forwarded`, `refused`) | Time spent in the proxy with the upstream excluded (see below). |
 | `am_requests_total` | counter | `status`, `reason`, `level` | `/v1/chat/completions` responses. For a 429, `reason` is `budget`, `loop` or `step_cap`, and `level` is `run`, `agent` or `team` for budget refusals. |
-| `am_settle_failures_total` | counter | none | Settles that failed (Redis unreachable): that call's cost was not recorded. |
+| `am_settle_failures_total` | counter | none | Settles given up on after their retries (Redis unreachable for too long, a full retry queue, or a shutdown): that call's cost was not recorded. |
+| `am_settles_pending` | gauge | none | Failed settles waiting for a retry. |
 | `am_alerts_delivered_total` | counter | none | Worker: alerts the webhook accepted (2xx). |
 | `am_alerts_dead_total` | counter | none | Worker: alerts dead-lettered after `alerts.max_attempts`. |
 
@@ -249,6 +251,7 @@ events:
 | `upstream` | `https://api.openai.com/v1` | The OpenAI-compatible base URL to forward to. |
 | `redis_url` | `redis://localhost:6379/0` | The Redis that holds budgets (single node, see limitations). |
 | `default_max_tokens` | `1024` | Injected when a request sets no output limit; also the estimate's output side. |
+| `max_completion_tokens_models` | `[o1, o3, o4-mini, gpt-5]` | Models that get the injected limit as `max_completion_tokens` instead of `max_tokens`, because they reject `max_tokens`. Matched like `pricing`: the exact name, or the name followed by `-`. Add newer reasoning models (for example `gpt-5.1`) here. |
 | `pricing.<model>` | none | `{input, output}` in USD per 1M tokens. Lookup is exact first, then the longest configured prefix followed by `-` (so `gpt-4o-mini-2024-07-18` uses `gpt-4o-mini`). |
 | `budgets.default_run_usd` | `0.50` | The run limit when there is no `X-AM-Run-Budget` header. |
 | `budgets.agents.<name>.daily_usd` | none | The agent's limit per UTC day. |
@@ -329,10 +332,10 @@ The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, 
 - **Cached tokens are charged in full:** prompt-cache discounts are ignored, so the recorded spend can be higher than the invoice (never lower).
 - **Single Redis node:** one request's keys span several hash slots, so Redis Cluster is not supported. Use a single primary, with replicas for failover if you need them.
 - **Clocks:** reservation expiry uses the Redis clock (`TIME` inside the scripts), so replicas never disagree about it. Day and month budget keys are named from each replica's own clock, so replicas should be NTP-synced. With skew, a call made near midnight UTC can land in a different day's key depending on which replica serves it.
-- **A failed settle loses that call's cost:** if Redis is unreachable when a call settles, the sweeper later releases its reservation, but the actual cost is never added to `spent`. The proxy logs it at ERROR level (`settle failed: cost NOT recorded`, with the run id, reservation id and amount) so it can be reconciled by hand.
+- **A failed settle is retried, but only for a while and only in memory:** if Redis is unreachable when a call settles, the settle is retried in the background with backoff (logged at WARNING when it's queued). Retries stop after half of `reservation_ttl_seconds`, because a later retry could count the cost twice. The cost is lost only if Redis stays unreachable that long, the retry queue is full (10,000), or the process stops first (a graceful shutdown tries each pending settle once more). Then it's logged at ERROR (`settle failed: cost NOT recorded`, with the run id, reservation id and amount) and counted in `am_settle_failures_total`, so it can be reconciled by hand. If the process is killed, the queued WARNING lines carry the same details. A failed settle's tool call isn't checked for a loop, because that check isn't safe to repeat.
 - **A stream whose reservation is reclaimed is ended:** if a stream's heartbeat finds its reservation gone (Redis unreachable from that replica for longer than `reservation_ttl_seconds`), the stream ends with an `agentmeter_reservation_lost` error event at the next upstream chunk and settles from what was relayed.
 - **Reclaiming takes time:** a crashed call's reservation is held until `reservation_ttl_seconds` has passed and the next sweep runs. That blocks budget for up to an hour by default; it never allows overspend.
-- **`max_tokens` injection and o-series models:** the injected `max_tokens` is rejected by models that only accept `max_completion_tokens`. Set `max_completion_tokens` yourself for those.
+- **Reasoning models must be listed:** AgentMeter injects `max_completion_tokens` only for models in `max_completion_tokens_models`. A new reasoning model that isn't listed gets `max_tokens` and the provider rejects the call. Add it to the list, or set `max_completion_tokens` in the request yourself. A limit the client sets is never renamed.
 - **Loop detection is heuristic:** only the last two messages and the first tool call of a response are compared. A loop that alternates between three or more states, or varies an argument each time (a counter, a timestamp), is not detected; the step cap is the backstop for those. Polling agents that legitimately repeat should send `X-AM-Loop-Exempt: true` or get a per-agent override.
 - **Breaker state is per run only:** there is no agent-wide or team-wide breaker, and an OPEN breaker never closes on its own (no half-open state) before its keys expire with the run.
 - **Alerts are at least once:** if the worker dies after the webhook accepted a post but before the `XACK`, that alert is posted again. An alert that keeps failing is retried every `retry_idle_seconds` up to `max_attempts` deliveries, then dead-lettered; an entry trimmed from the stream by `MAXLEN` while still pending is dropped.

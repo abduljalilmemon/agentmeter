@@ -26,6 +26,7 @@ from app.metrics import ProxyMetrics
 from app.pricing import PriceTable
 from app.report import run_report
 from app.report_page import page as report_page
+from app.settle_retry import SettleRetries
 from app.sweeper import run_sweeper
 
 REDIS_TIMEOUT_S = 1.0
@@ -69,12 +70,19 @@ def create_app(
         app.state.scripts = CallScripts(app.state.redis, app.state.budget, app.state.breaker)
         app.state.http = proxy.create_client(cfg.upstream_timeout_seconds, upstream_transport)
         sweeper = asyncio.create_task(run_sweeper(app.state.budget, cfg.sweep_interval_seconds))
+        # Failed settles are retried for half the settled tombstone's life (settle_retry.py).
+        app.state.settle_retries = SettleRetries(
+            app.state.scripts, app.state.metrics, cfg.reservation_ttl_seconds / 2
+        )
+        retrier = asyncio.create_task(app.state.settle_retries.run())
         try:
             yield
         finally:
-            sweeper.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await sweeper
+            for task in (sweeper, retrier):
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            await app.state.settle_retries.close()  # before the Redis client closes
             await app.state.http.aclose()
             await app.state.redis.aclose()
 

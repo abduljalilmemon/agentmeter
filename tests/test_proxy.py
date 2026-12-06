@@ -8,7 +8,7 @@ from openai import OpenAI
 from app.main import create_app
 from app.proxy import upstream_request_headers
 from mock_upstream.main import app as mock_app
-from tests.conftest import make_settings
+from tests.conftest import TEST_PRICING, make_settings
 
 pytestmark = pytest.mark.usefixtures("redis_db")
 
@@ -194,3 +194,67 @@ def test_dated_model_priced_by_prefix(client: TestClient) -> None:
 @pytest.mark.parametrize("body", [{"messages": []}, {**REQUEST, "max_tokens": -5}])
 def test_bad_body_400(client: TestClient, body: dict) -> None:
     assert client.post("/v1/chat/completions", json=body).status_code == 400
+
+
+# --- reasoning models: max_completion_tokens, not max_tokens ---------------------------
+
+REASONING_PRICING = {
+    **TEST_PRICING,
+    "o3": {"input": "2", "output": "8"},
+    "gpt-5": {"input": "1.25", "output": "10"},
+    "my-model": {"input": "1", "output": "1"},
+}
+
+
+def _reasoning_client(**kw: object) -> TestClient:
+    settings = _settings(pricing=REASONING_PRICING, **kw)
+    return TestClient(create_app(settings, upstream_transport=httpx.ASGITransport(app=mock_app)))
+
+
+@pytest.mark.parametrize("model", ["o3", "o3-mini", "o3-2025-04-16", "gpt-5-mini"])
+def test_reasoning_models_get_max_completion_tokens(model: str) -> None:
+    with _reasoning_client() as c:
+        assert c.post("/v1/chat/completions", json={**REQUEST, "model": model}).status_code == 200
+    body = _last_upstream_request()["body"]
+    assert body["max_completion_tokens"] == 1024
+    assert "max_tokens" not in body  # these models reject it
+
+
+@pytest.mark.parametrize("model", ["gpt-4o-mini", "o30", "gpt-50"])
+def test_other_models_still_get_max_tokens(model: str) -> None:
+    pricing = {**REASONING_PRICING, "o30": {"input": "1", "output": "1"}}
+    pricing["gpt-50"] = pricing["o30"]
+    with TestClient(
+        create_app(_settings(pricing=pricing), upstream_transport=httpx.ASGITransport(app=mock_app))
+    ) as c:
+        assert c.post("/v1/chat/completions", json={**REQUEST, "model": model}).status_code == 200
+    body = _last_upstream_request()["body"]
+    assert body["max_tokens"] == 1024 and "max_completion_tokens" not in body
+
+
+def test_a_reasoning_models_own_limit_is_left_alone() -> None:
+    with _reasoning_client() as c:
+        c.post("/v1/chat/completions", json={**REQUEST, "model": "o3", "max_tokens": 50})
+    body = _last_upstream_request()["body"]
+    assert body["max_tokens"] == 50 and "max_completion_tokens" not in body
+
+
+def test_max_completion_tokens_models_is_configurable() -> None:
+    with _reasoning_client(max_completion_tokens_models=["my-model"]) as c:
+        c.post("/v1/chat/completions", json={**REQUEST, "model": "my-model-v2"})
+        assert _last_upstream_request()["body"]["max_completion_tokens"] == 1024
+        c.post("/v1/chat/completions", json={**REQUEST, "model": "o3"})  # no longer listed
+        assert _last_upstream_request()["body"]["max_tokens"] == 1024
+
+
+def test_reasoning_model_estimate_uses_the_injected_limit(redis_db) -> None:
+    """The reservation covers the injected max_completion_tokens (1024), as for max_tokens."""
+    with _reasoning_client() as c:
+        resp = c.post(
+            "/v1/chat/completions",
+            json={**REQUEST, "model": "o3"},
+            headers={"X-AM-Run-Id": "o3-run", "X-AM-Run-Budget": "0.008"},
+        )
+    # 8 input + 1024 output on o3 = 0.008208 USD > 0.008: refused before the upstream.
+    assert resp.status_code == 429
+    assert resp.json()["error"]["estimate_usd"] == pytest.approx(0.008208)

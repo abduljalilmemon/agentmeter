@@ -1,7 +1,7 @@
 import pytest
 
 from app.config import ModelPrice
-from app.pricing import PriceTable, UnknownModel
+from app.pricing import PriceTable, UnknownModel, model_matches
 
 
 def _table(**prices: tuple[str, str]) -> PriceTable:
@@ -71,3 +71,19 @@ def test_negative_tokens_rejected() -> None:
 def test_prefix_rule_limit() -> None:
     # Documented limit: any "<configured>-..." name is treated as a variant of it.
     assert TABLE.lookup("gpt-4o-min") is TABLE.lookup("gpt-4o")
+
+
+@pytest.mark.parametrize(
+    ("model", "name", "matches"),
+    [
+        ("o3", "o3", True),
+        ("o3-mini", "o3", True),
+        ("o3-2025-04-16", "o3", True),
+        ("o30", "o3", False),
+        ("xo3", "o3", False),
+        ("gpt-5-nano", "gpt-5", True),
+        ("gpt-50", "gpt-5", False),
+    ],
+)
+def test_model_matches(model: str, name: str, matches: bool) -> None:
+    assert model_matches(model, name) is matches

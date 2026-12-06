@@ -187,6 +187,10 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     upstream_timeout_seconds: float = Field(default=600.0, gt=0)
     default_max_tokens: int = Field(default=1024, ge=1)
+    # Models that reject max_tokens and need max_completion_tokens (OpenAI's reasoning
+    # models). The injected limit uses that name for them. Matched like pricing: the exact
+    # name, or the name followed by "-" (so "o3" covers "o3-mini" and "o3-2025-04-16").
+    max_completion_tokens_models: tuple[str, ...] = ("o1", "o3", "o4-mini", "gpt-5")
     # Fixed token count per image part in the input estimate (placeholder, see estimate.py).
     image_part_tokens: int = Field(default=1105, ge=0)
     pricing: dict[str, ModelPrice] = Field(default_factory=dict)
@@ -214,6 +218,14 @@ class Settings(BaseSettings):
     @classmethod
     def _upper_log_level(cls, v: Any) -> Any:
         return v.strip().upper() if isinstance(v, str) else v
+
+    @field_validator("max_completion_tokens_models")
+    @classmethod
+    def _model_names(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+        names = tuple(name.strip() for name in v)
+        if any(not name for name in names):
+            raise ValueError("max_completion_tokens_models: empty model name")
+        return names
 
     @field_validator("admin_token", mode="before")
     @classmethod

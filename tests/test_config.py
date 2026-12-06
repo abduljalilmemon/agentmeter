@@ -43,6 +43,16 @@ def test_log_level_rejects_unknown(bad: object) -> None:
         Settings(log_level=bad)
 
 
+def test_max_completion_tokens_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings().max_completion_tokens_models == ("o1", "o3", "o4-mini", "gpt-5")
+    assert Settings(max_completion_tokens_models=[" o1 "]).max_completion_tokens_models == ("o1",)
+    assert Settings(max_completion_tokens_models=[]).max_completion_tokens_models == ()
+    with pytest.raises(ValidationError):
+        Settings(max_completion_tokens_models=["o1", " "])
+    monkeypatch.setenv("AGENTMETER_MAX_COMPLETION_TOKENS_MODELS", '["o3", "gpt-5.1"]')
+    assert Settings().max_completion_tokens_models == ("o3", "gpt-5.1")
+
+
 def test_money_fields_are_ints() -> None:
     s = load_settings(EXAMPLE_CONFIG)
     values = [s.budgets.default_run, s.budgets.agents["support-bot"].daily]

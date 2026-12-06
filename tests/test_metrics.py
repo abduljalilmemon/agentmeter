@@ -158,8 +158,13 @@ def test_settle_failures_counted(redis_db: redis.Redis, monkeypatch: pytest.Monk
     monkeypatch.setattr(CallScripts, "finish", broken)  # the settle the proxy runs
     with client() as c:
         assert post(c, "sf").status_code == 200
-        assert sample(c, "am_settle_failures_total") == 1
-        assert sample(c, "am_spend_usd_total", agent="", team="") == 0  # nothing recorded
+        # Queued for a retry, not given up yet.
+        assert sample(c, "am_settles_pending") == 1
+        assert sample(c, "am_settle_failures_total") == 0
+    # Shutdown tries once more, then gives up: now it counts as a failure.
+    assert sample(c, "am_settles_pending") == 0
+    assert sample(c, "am_settle_failures_total") == 1
+    assert sample(c, "am_spend_usd_total", agent="", team="") == 0  # nothing recorded
 
 
 def test_metrics_endpoint_has_no_run_id_label(redis_db: redis.Redis) -> None:

@@ -19,6 +19,11 @@ class UnknownModel(LookupError):
         self.model = model
 
 
+def model_matches(model: str, name: str) -> bool:
+    """``name`` is ``model`` itself, or a prefix of it ending at a version boundary."""
+    return model == name or model.startswith(name + _PREFIX_BOUNDARY)
+
+
 def _ceil_div(n: int, d: int) -> int:
     return -(-n // d)
 
@@ -34,7 +39,7 @@ class PriceTable:
         if model in self._prices:
             return self._prices[model]
         for prefix in self._prefixes:
-            if model.startswith(prefix + _PREFIX_BOUNDARY):
+            if model_matches(model, prefix):
                 return self._prices[prefix]
         raise UnknownModel(model)
 

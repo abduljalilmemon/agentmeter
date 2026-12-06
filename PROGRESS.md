@@ -122,6 +122,13 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - **3. uvicorn's access log (about 2.6%).** Unchanged from the second profile, and still waiting on a decision.
   - Everything else is small: token estimation about 1%, metrics under 0.5%, the request fingerprint doesn't show. Our own code is down to about 6%, so further gains come from the HTTP client or not at all.
 
+- Failed-settle retry and the reasoning-model limit (2026-12-06), the first two items of the list of next steps.
+  - **Retry:** a settle that fails (Redis unreachable) is queued in memory (`app/settle_retry.py`) and retried with backoff (0.5 s doubling to 30 s) by one background task per app. Settle is idempotent per reservation for as long as its `settled` tombstone lives (`reservation_ttl_seconds`), so a retry after a lost reply finds DUPLICATE, and one after a sweep finds GONE; both add the cost exactly once. Retries stop at half the tombstone's life, so a retry can't outlive the tombstone and count the cost twice. The queue holds at most 10,000; a graceful shutdown tries each pending settle once more. Given up: ERROR `settle failed: cost NOT recorded ... (reason)` and `am_settles_pending` / `am_settle_failures_total` (now "given up on", not "failed once"). Queued: WARNING with the same details, so a killed process can still be reconciled by hand.
+  - Only the settle is retried, not the tool-call check that runs with it in finish.lua: that check isn't idempotent (a lost reply would count the tool call twice). So a failed settle's tool call goes unchecked; the step cap still applies.
+  - `tests/test_settle_retry.py`: a failed settle lands on retry (spent, metric, no ERROR, no tool-call check on the retry); a settle that ran but lost its reply isn't counted twice; the window is half the TTL; backoff until it lands; giving up when the window closes; a full queue; shutdown. The two older failed-settle tests now check WARNING first, then the ERROR at shutdown.
+  - **Reasoning models:** `max_completion_tokens_models` (default `o1`, `o3`, `o4-mini`, `gpt-5`, matched like pricing: exact, or name + `-`) get the injected limit as `max_completion_tokens`. Everyone else still gets `max_tokens`, because many OpenAI-compatible upstreams don't know the newer name. A limit the client sets is never renamed. The estimate already read `max_completion_tokens` first, so budgets are unchanged. `model_matches()` in `app/pricing.py` is the one matching rule for both.
+  - No new dependencies.
+
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
 - **Config precedence:** `AGENTMETER_*` env vars (nested with `__`) > YAML file > defaults. The YAML path comes from `AGENTMETER_CONFIG`, defaulting to `./agentmeter.yaml`. `${VAR}` and `${VAR:-default}` are interpolated in YAML strings. An unset var becomes `""`, and for `webhook_url` that becomes `None`.
@@ -279,7 +286,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 - **Template guard:** `tests/test_bench.py` fails if any value cell of the committed `bench/results.md` is not `TBD`, so measured numbers can't be committed by accident.
 
 ## Open questions
-- **o-series models:** they reject `max_tokens` and require `max_completion_tokens`. Should we inject `max_completion_tokens` for them, or for everyone (OpenAI's newer name, but less supported by OpenAI-compatible upstreams)?
+- **o-series models:** resolved on 2026-12-06: `max_completion_tokens` is injected for the models in `max_completion_tokens_models`, `max_tokens` for everyone else.
 - **Image tokens:** the image estimate is a flat constant. gpt-4o-mini bills images at roughly 33× the token count, so 1105 can under-count there. We need a per-model image formula before relying on budgets with vision.
 - **Heartbeat lost for longer than the TTL:** resolved in the M2 follow-ups: such a stream is now ended with `agentmeter_reservation_lost`. The overspend is bounded to what was generated before the next chunk.
 - **Loop detection coverage:** only the last two messages and the first response tool call are compared. Alternating loops (A, B, A, B) and loops whose arguments carry a counter or timestamp slip through, with the step cap as the backstop. Should M3+ add a short history (last N fingerprints) or argument masking?
@@ -289,7 +296,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 - **Alerts on reserved money:** thresholds use `spent` only (per spec). A run with large in-flight reservations can be close to its limit without any alert until they settle. Should there be an optional `spent + reserved` early warning?
 - **Admin auth:** a single static bearer token. Is that enough for v1, or do we need per-operator tokens and an audit trail (the reset is only logged at WARNING)?
 - **Period boundaries:** day and month key names still come from each replica's clock (NTP assumed). Moving them to Redis `TIME` would mean computing the key names inside the script, which breaks the declared-`KEYS` contract further. Worth it?
-- **Failed settle loses the cost:** when settle itself fails (Redis blip), the sweeper releases the reservation but the actual cost is never added to `spent`. Should the proxy retry settles from a local queue?
+- **Failed settle loses the cost:** resolved on 2026-12-06 with an in-memory retry queue. Still open: a durable queue, so a settle pending when the process is killed isn't lost. Is that worth it?
 - **Cached prompt tokens:** settlement prices all `prompt_tokens` at the full input price. Cached-token discounts are ignored, so the cost is over-counted, which is safe. Is that OK for v1?
 - **Bad identity header:** should the 400 also echo a (generated) run id?
 - **Lockfile:** dependencies use lower bounds only. Should we add pins or `uv.lock` for reproducible builds?

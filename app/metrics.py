@@ -14,7 +14,8 @@ Proxy (GET /metrics on every replica):
                                             opening, not per refused call)
     am_proxy_overhead_seconds{outcome}      time in the proxy, upstream excluded (below);
                                             outcome = forwarded | refused
-    am_settle_failures_total                settles that failed (cost not recorded)
+    am_settle_failures_total                settles given up on: cost not recorded
+    am_settles_pending                      failed settles waiting for a retry (gauge)
     am_requests_total{status,reason,level}  /v1/chat/completions responses; reason and
                                             level are set for 429s (budget/run, loop, ...)
 
@@ -36,7 +37,7 @@ the whole handler time is overhead. The settle after a stream has ended is not i
 
 from __future__ import annotations
 
-from prometheus_client import CollectorRegistry, Counter, Histogram
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 MICRO_PER_USD_F = 1e6  # export edge only
 
@@ -75,7 +76,12 @@ class ProxyMetrics:
             registry=r,
         )
         self.settle_failures = Counter(
-            "am_settle_failures", "Settles that failed; their cost was not recorded", registry=r
+            "am_settle_failures",
+            "Settles given up on (retries exhausted); their cost was not recorded",
+            registry=r,
+        )
+        self.settles_pending = Gauge(
+            "am_settles_pending", "Failed settles waiting for a retry", registry=r
         )
         self.requests = Counter(
             "am_requests",

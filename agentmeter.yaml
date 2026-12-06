@@ -3,6 +3,7 @@
 # Prices are placeholders: check them against the providers' price pages before the demo.
 upstream: https://api.openai.com/v1
 default_max_tokens: 1024
+max_completion_tokens_models: [o1, o3, o4-mini, gpt-5]  # reasoning models reject max_tokens
 pricing:            # USD per 1M tokens
   gpt-4o-mini: {input: 0.15, output: 0.60}
   gemini-2.5-flash: {input: 0.30, output: 2.50}
