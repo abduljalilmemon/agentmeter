@@ -31,7 +31,7 @@ An OPEN breaker stays open until an admin resets it (see [Admin](#admin)) or the
 ## How a call is budgeted
 
 1. **Estimate the worst case:**
-   - Input: prompt tokens, counted with tiktoken.
+   - Input: prompt tokens, counted with tiktoken. Images use the model's `image` formula (below) when its price has one, else the flat `image_part_tokens`.
    - Output: `max_completion_tokens`, else `max_tokens`, else `default_max_tokens`, multiplied by `n`.
    - If the client sets no limit, the proxy injects `max_tokens = default_max_tokens`, so the upstream can't exceed the estimate. Models listed in `max_completion_tokens_models` (OpenAI's reasoning models, which reject `max_tokens`) get `max_completion_tokens` instead.
 2. **Reserve:** one Lua script checks `spent + reserved + estimate <= limit` at every level (run, agent, team) and reserves only if all of them pass.
@@ -256,7 +256,8 @@ events:
 | `budgets.default_run_usd` | `0.50` | The run limit when there is no `X-AM-Run-Budget` header. |
 | `budgets.agents.<name>.daily_usd` | none | The agent's limit per UTC day. |
 | `budgets.teams.<name>.monthly_usd` | none | The team's limit per UTC month. |
-| `image_part_tokens` | `1105` | Flat token count per image in the estimate. |
+| `pricing.<model>.image` | none | How the model counts image tokens, from OpenAI's vision guide. Tiles: `{base, tile}` (gpt-4o and gpt-4.1: 85/170; gpt-4o-mini: 2833/5667; gpt-5 and gpt-5.1: 70/140; o1 and o3: 75/150). Patches: `{multiplier, max_patches}` (for example gpt-4.1-mini: 1.62 with 6144; gpt-5.4: 1.2 with 10000, the largest budget over its detail levels). See below. |
+| `image_part_tokens` | `1105` | Flat token count per image for models without an `image` formula. |
 | `upstream_timeout_seconds` | `600` | httpx timeout for upstream calls. |
 | `run_ttl_seconds` | `604800` (7 days) | A run's budget is forgotten this long after its last call. |
 | `reservation_ttl_seconds` | `3600` | The sweeper releases an unsettled reservation this long after its last reserve or heartbeat. It must exceed `upstream_timeout_seconds`. |
@@ -275,6 +276,8 @@ events:
 | `alerts.max_attempts` | `10` | Deliveries after which a failing alert is dead-lettered to `am:alerts:dead` and acknowledged. |
 | `events.stream_maxlen` | `100000` | Approximate length cap of `am:events` (`XADD MAXLEN ~`). |
 | `worker_metrics_port` | `9101` | Port of the alert worker's `/metrics`. |
+
+**Image formulas.** With `image: {base, tile}`, detail `low` costs `base`. Otherwise the image is scaled down to fit 2048×2048, then its short side down to 768, and costs `base + tile ×` the number of 512 px squares that cover it: at most 8. With `image: {multiplier, max_patches}`, an image costs `ceil(patches × multiplier)`, where `patches` is the number of 32 px squares that cover the original size, capped at `max_patches`; resizing only removes patches, so this never under-counts. When the size is unknown, the largest value is used.
 
 `${VAR}` and `${VAR:-default}` placeholders in the YAML are filled from the environment. Every key can also be overridden with an `AGENTMETER_` variable, using `__` for nesting. For example: `AGENTMETER_UPSTREAM`, `AGENTMETER_REDIS_URL`, `AGENTMETER_BUDGETS__DEFAULT_RUN_USD=1.25`.
 
@@ -328,7 +331,7 @@ The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, 
 
 ## Known limitations
 
-- **Flat image tokens:** every image part counts as `image_part_tokens`, whatever its size or detail. Some models (for example gpt-4o-mini) bill images at many times that, so budgets for vision requests can under-estimate.
+- **Image estimates are upper bounds, and only as good as the formula you configure:** a model with an `image` formula is counted by OpenAI's rules. The size is read from base64 `data:` URLs only; remote image URLs are never fetched, so they're counted at the most an image can cost (8 tiles, or `max_patches`), which can be far above the bill (settlement then charges the real usage). For patch models, `max_patches` should be the largest patch budget of any detail level the model accepts, so the estimate doesn't depend on the detail. A model without a formula still counts the flat `image_part_tokens`, which under-counts large images on models like gpt-4o-mini. Non-OpenAI image rules (for example Gemini's) aren't modelled.
 - **Cached tokens are charged in full:** prompt-cache discounts are ignored, so the recorded spend can be higher than the invoice (never lower).
 - **Single Redis node:** one request's keys span several hash slots, so Redis Cluster is not supported. Use a single primary, with replicas for failover if you need them.
 - **Clocks:** reservation expiry uses the Redis clock (`TIME` inside the scripts), so replicas never disagree about it. Day and month budget keys are named from each replica's own clock, so replicas should be NTP-synced. With skew, a call made near midnight UTC can land in a different day's key depending on which replica serves it.

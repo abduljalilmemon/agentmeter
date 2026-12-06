@@ -62,11 +62,43 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
 
 
+def exact_decimal(value: Any) -> Decimal:
+    """A ratio from YAML or env as an exact Decimal (1.62 -> Decimal("1.62"), never a float)."""
+    if isinstance(value, bool):
+        raise ValueError("must be a number, not a bool")
+    try:
+        number = Decimal(str(value).strip())
+    except InvalidOperation as exc:
+        raise ValueError(f"not a valid number: {value!r}") from exc
+    if not number.is_finite():
+        raise ValueError(f"must be finite: {value!r}")
+    return number
+
+
+class TileImageCost(_Model):
+    """OpenAI's tile rule (gpt-4o, gpt-4o-mini, gpt-4.1, gpt-5, gpt-5.1, o1, o3): an image
+    costs ``base`` tokens plus ``tile`` per 512 px tile after resizing; detail low: base."""
+
+    base: int = Field(ge=0)
+    tile: int = Field(ge=0)
+
+
+class PatchImageCost(_Model):
+    """OpenAI's patch rule (gpt-4.1-mini, o4-mini, gpt-5-mini, gpt-5.2+, ...): 32 px patches,
+    at most ``max_patches``, times ``multiplier``. Set ``max_patches`` to the largest patch
+    budget the model uses at any detail level, so no detail level is under-counted."""
+
+    multiplier: Annotated[Decimal, BeforeValidator(exact_decimal)] = Field(gt=0)
+    max_patches: int = Field(ge=1)
+
+
 class ModelPrice(_Model):
     """Price of one model, in micro-USD per 1M tokens (YAML: USD per 1M tokens)."""
 
     input_per_mtok: MicroUSD = Field(alias="input")
     output_per_mtok: MicroUSD = Field(alias="output")
+    # How the model counts image input tokens. None: the flat ``image_part_tokens``.
+    image: TileImageCost | PatchImageCost | None = None
 
 
 class AgentBudget(_Model):

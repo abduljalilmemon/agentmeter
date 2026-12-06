@@ -173,7 +173,7 @@ Settings live in `agentmeter.yaml`. Money is written in US dollars:
 ```yaml
 upstream: https://api.openai.com/v1   # where real requests go
 pricing:                              # US dollars per 1 million tokens
-  gpt-4o-mini: {input: 0.15, output: 0.60}
+  gpt-4o-mini: {input: 0.15, output: 0.60, image: {base: 2833, tile: 5667}}  # image rule
 budgets:
   default_run_usd: 0.50               # when a call doesn't send X-AM-Run-Budget
   agents:
@@ -197,7 +197,7 @@ Any setting can also be set with an environment variable, such as `AGENTMETER_UP
 
 - **It's not a full AI gateway.** No routing between models, no caching, no key storage. If you need those, you can put a gateway such as LiteLLM *behind* AgentMeter.
 - **Only chat completions** (`/v1/chat/completions`) go through it, with or without streaming.
-- **It errs on the safe side.** Prompt-cache discounts are ignored, so recorded spend can be a bit higher than your bill, never lower. Images are counted at a fixed size, so budgets for image requests can be too low.
+- **It errs on the safe side.** Prompt-cache discounts are ignored, so recorded spend can be a bit higher than your bill, never lower. Images are counted by the model's own rules when you give its `image` formula in the settings (as large as they could be, when the size is unknown); without one they get a fixed count, which can be too low for big images.
 - **Loop detection is a best guess.** A loop that changes something each time (a counter, a timestamp) isn't caught; the 50-call cap stops it instead.
 - **If Redis is down, calls are refused** (status 503), because no budget can be checked.
 

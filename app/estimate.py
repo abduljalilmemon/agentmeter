@@ -10,12 +10,14 @@ underestimating could let a run overspend).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any
 
 import tiktoken
 
+from app.image_tokens import image_tokens
 from app.pricing import PriceTable
 
 FALLBACK_ENCODING = "o200k_base"
@@ -36,9 +38,12 @@ REPLY_PRIMING_TOKENS = 3  # every reply is primed with <|start|>assistant<|messa
 TOOL_FUNC_INIT = 7
 TOOL_FUNC_END = 12
 
-# TODO: image tokens depend on size, detail and model (gpt-4o-mini bills images at a large
-# multiplier). A fixed configurable count is a placeholder; replace with a per-model formula.
+# Flat count per image part for models without an ``image`` formula in their price
+# (app/image_tokens.py has the per-model rules). 1105 = gpt-4o's 85 + 6 tiles x 170.
 DEFAULT_IMAGE_PART_TOKENS = 1105
+
+ImageTokens = int | Callable[[Any], int]
+"""A flat count per image part, or a function of the part's ``image_url`` value."""
 
 
 class EstimateError(ValueError):
@@ -57,7 +62,7 @@ def _json(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
 
-def _count_content(enc: tiktoken.Encoding, content: Any, image_part_tokens: int) -> int:
+def _count_content(enc: tiktoken.Encoding, content: Any, image_part_tokens: ImageTokens) -> int:
     if content is None:
         return 0
     if isinstance(content, str):
@@ -68,7 +73,10 @@ def _count_content(enc: tiktoken.Encoding, content: Any, image_part_tokens: int)
             if isinstance(part, dict) and part.get("type") == "text":
                 total += len(enc.encode(str(part.get("text", ""))))
             elif isinstance(part, dict) and part.get("type") == "image_url":
-                total += image_part_tokens
+                if callable(image_part_tokens):
+                    total += image_part_tokens(part.get("image_url"))
+                else:
+                    total += image_part_tokens
             else:  # audio, files, refusals, unknown parts: count their JSON (rounds up)
                 total += len(enc.encode(_json(part)))
         return total
@@ -78,7 +86,7 @@ def _count_content(enc: tiktoken.Encoding, content: Any, image_part_tokens: int)
 def count_input_tokens(
     model: str,
     messages: list[dict[str, Any]],
-    image_part_tokens: int = DEFAULT_IMAGE_PART_TOKENS,
+    image_part_tokens: ImageTokens = DEFAULT_IMAGE_PART_TOKENS,
 ) -> int:
     """Prompt tokens for ``messages`` (cookbook method, extended to parts and tool calls)."""
     if not isinstance(messages, list):
@@ -139,7 +147,7 @@ def choice_count(body: dict[str, Any]) -> int:
 
 
 def estimate_input_tokens(
-    model: str, body: dict[str, Any], image_part_tokens: int = DEFAULT_IMAGE_PART_TOKENS
+    model: str, body: dict[str, Any], image_part_tokens: ImageTokens = DEFAULT_IMAGE_PART_TOKENS
 ) -> int:
     return count_input_tokens(
         model, body.get("messages", []), image_part_tokens
@@ -165,9 +173,14 @@ def estimate(
     default_max_tokens: int,
     image_part_tokens: int = DEFAULT_IMAGE_PART_TOKENS,
 ) -> Estimate:
-    """Worst-case token counts and cost. Raises UnknownModel or EstimateError."""
-    prices.lookup(model)  # fail fast on unknown models, before tokenizing
-    input_tokens = estimate_input_tokens(model, body, image_part_tokens)
+    """Worst-case token counts and cost. Raises UnknownModel or EstimateError.
+
+    Images are counted with the model's ``image`` formula when its price has one, else
+    as ``image_part_tokens`` each.
+    """
+    price = prices.lookup(model)  # fail fast on unknown models, before tokenizing
+    images: ImageTokens = partial(image_tokens, price.image) if price.image else image_part_tokens
+    input_tokens = estimate_input_tokens(model, body, images)
     output_tokens = effective_max_output(body, default_max_tokens) * choice_count(body)
     return Estimate(
         input_tokens, output_tokens, prices.cost_micro(model, input_tokens, output_tokens)

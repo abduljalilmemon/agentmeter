@@ -153,11 +153,11 @@ class SettleRetries:
         self._metrics.record_spend(reservation.agent, reservation.team, item.actual)
         log.warning(
             "settle recorded on retry run_id=%s reservation_id=%s actual_micro=%d "
-            "attempts=%d result=%s",
+            "tries=%d result=%s",
             reservation.run_id,
             reservation.id,
             item.actual,
-            item.attempts,
+            item.attempts + 1,  # the failed ones, plus this one
             result.settle.value if result.settle is not SettleResult.DUPLICATE else "earlier",
         )
 

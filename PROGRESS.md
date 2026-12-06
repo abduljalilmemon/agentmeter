@@ -129,6 +129,14 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - **Reasoning models:** `max_completion_tokens_models` (default `o1`, `o3`, `o4-mini`, `gpt-5`, matched like pricing: exact, or name + `-`) get the injected limit as `max_completion_tokens`. Everyone else still gets `max_tokens`, because many OpenAI-compatible upstreams don't know the newer name. A limit the client sets is never renamed. The estimate already read `max_completion_tokens` first, so budgets are unchanged. `model_matches()` in `app/pricing.py` is the one matching rule for both.
   - No new dependencies.
 
+- Per-model image token formulas (2026-12-06), the third item of the list of next steps.
+  - `pricing.<model>.image` takes OpenAI's tile rule `{base, tile}` or patch rule `{multiplier, max_patches}`, with numbers from OpenAI's vision guide (https://developers.openai.com/api/docs/guides/images-vision, read 2026-12-06). `app/image_tokens.py` applies them. A model without a formula keeps the flat `image_part_tokens`.
+  - Tile rule: detail low = base; otherwise OpenAI's resize steps (fit 2048×2048, short side to 768) and 512 px tiles, at most 8, which is the estimate when the size is unknown. Step 1 rounds up, so rounding can only add tokens.
+  - Patch rule: 32 px patches of the *original* size, capped at `max_patches`, times the multiplier as an exact `Decimal` (2500 × 1.2 as floats would round up to 3001). Resizing only removes patches, so this is an upper bound for every detail level without modelling each model's per-detail pixel limits; `max_patches` must be the largest budget of any detail level (gpt-5.4's `low` budget, 6,144, is larger than its `high`, 2,500).
+  - The size comes only from base64 `data:` URLs, read from the PNG, GIF, WebP (VP8, VP8L, VP8X) or JPEG header in the first 256 KiB (JPEG metadata can be long). Remote URLs are never fetched: the proxy shouldn't make requests on a client's behalf, and the worst case is safe. No image library: no new dependency.
+  - Tests use OpenAI's own worked examples as expected values (gpt-4o: 1024² high = 765, 2048×4096 = 1105, low = 85; gpt-6-astra: 1024² = 1229, 2048² = 3000, 4096×512 = 2458; gpt-4o-mini 1536² = 25,501), check 20,000 random sizes never exceed the unknown-size estimate, parse hand-built headers and four real files written by Edge's encoders (`tests/fixtures/`), and run an image request through the proxy: on gpt-4o-mini a $0.005 run is refused with the formula and would have been let through (and overspent) with the flat count.
+  - The example `agentmeter.yaml` now gives gpt-4o-mini its formula. No new dependencies.
+
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
 - **Config precedence:** `AGENTMETER_*` env vars (nested with `__`) > YAML file > defaults. The YAML path comes from `AGENTMETER_CONFIG`, defaulting to `./agentmeter.yaml`. `${VAR}` and `${VAR:-default}` are interpolated in YAML strings. An unset var becomes `""`, and for `webhook_url` that becomes `None`.
@@ -164,7 +172,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 - **Token counting:** the per-message constants come from OpenAI's cookbook (3 per message, +1 for `name`, +3 reply priming). They're verified by a test that reproduces the cookbook's API-confirmed 124 (gpt-4o/mini) and 129 (gpt-4).
   - Encoding: the model's own, falling back to `o200k_base` (e.g. Gemini).
   - `tool_calls` and the `tools` definitions are counted as compact JSON, with the cookbook's per-function and per-request constants (7 and 12) added for tools. That's more than the cookbook's own formula, so it rounds up.
-  - Image parts count a fixed `image_part_tokens` (default 1105, TODO). Other non-text parts are counted as their JSON.
+  - Image parts use the model's `image` formula (2026-12-06, see the note above), else a fixed `image_part_tokens` (default 1105). Other non-text parts are counted as their JSON.
 - **Output side:** `max_completion_tokens` > `max_tokens` > `default_max_tokens`, multiplied by `n`. `n` isn't in PLAN, but without it an `n=3` request could cost 3× the estimate.
 - **Injection:** `max_tokens = default_max_tokens` is injected only when the client sends neither limit, so the upstream is capped at exactly what we estimated.
 - **Fail closed:** no price for the model gives a 400 `agentmeter_unknown_model`, with nothing sent upstream. A missing `model`, or invalid `messages`/limits, gives a 400 `invalid_request_error`.
@@ -287,7 +295,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 
 ## Open questions
 - **o-series models:** resolved on 2026-12-06: `max_completion_tokens` is injected for the models in `max_completion_tokens_models`, `max_tokens` for everyone else.
-- **Image tokens:** the image estimate is a flat constant. gpt-4o-mini bills images at roughly 33× the token count, so 1105 can under-count there. We need a per-model image formula before relying on budgets with vision.
+- **Image tokens:** resolved on 2026-12-06 with per-model `image` formulas (OpenAI's tile and patch rules). Still open: non-OpenAI image rules (Gemini counts 258 tokens per 768 px tile), and whether to ship built-in formulas so an operator doesn't have to copy them from OpenAI's guide.
 - **Heartbeat lost for longer than the TTL:** resolved in the M2 follow-ups: such a stream is now ended with `agentmeter_reservation_lost`. The overspend is bounded to what was generated before the next chunk.
 - **Loop detection coverage:** only the last two messages and the first response tool call are compared. Alternating loops (A, B, A, B) and loops whose arguments carry a counter or timestamp slip through, with the step cap as the backstop. Should M3+ add a short history (last N fingerprints) or argument masking?
 - **Breaker auto-close:** an OPEN breaker stays open until reset or run expiry. Is a half-open state (allow one probe after a cool-down) wanted for `step_cap`, or never?
