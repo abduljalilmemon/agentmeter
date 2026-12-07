@@ -4,7 +4,7 @@ Keys (all expire with the run's budget key, ``now + run_ttl_seconds``):
 
     am:brk:{run_id}     the breaker: present = OPEN. Fields: reason (loop | step_cap),
                         source (request_repeats | response_tool_calls | step_cap),
-                        steps, opened_ms
+                        steps, opened_ms, and probe_ms while HALF-OPEN
     am:steps:{run_id}   calls that passed the breaker check (step_cap + 1 opens it)
     am:fp:{run_id}      hash: request fingerprint -> times seen (repeat_threshold opens)
     am:tch:{run_id}     the run's last response tool-call fingerprints (a list, newest
@@ -14,6 +14,14 @@ Keys (all expire with the run's budget key, ``now + run_ttl_seconds``):
 runs after a successful response. Both are atomic, so concurrent calls on any number of
 replicas see one count. ``reset`` clears all four keys and never touches budget keys.
 
+Half-open (``loop.cooldown_seconds`` > 0): ``cooldown_seconds`` after a loop opened the
+breaker, gate.lua lets one call through as a probe and marks the breaker with its
+``probe_ms``. Other calls are refused while the probe is out. The probe passes the same
+checks as any call, so repeating a looping request reopens the breaker at once. Once its
+response is in, probe.lua (in finish.lua) closes the breaker, or reopens it if the
+response's tool call repeats the loop. A probe that failed or was cut releases the mark,
+and the next call probes. A step-cap breaker never goes half-open.
+
 The proxy itself doesn't call ``gate`` and ``record_tool_call`` on their own: it runs
 gate.lua together with reserve.lua, and settle.lua together with toolcall.lua, as one
 script each (app/call_scripts.py), so a call costs two Redis round trips, not four.
@@ -21,6 +29,7 @@ script each (app/call_scripts.py), so a call costs two Redis round trips, not fo
 
 from __future__ import annotations
 
+import enum
 import json
 import time
 from dataclasses import dataclass
@@ -80,6 +89,8 @@ class GateResult:
     steps: int
     repeats: int  # times this request's fingerprint has been seen, this call included
     opened_now: bool  # this call opened the breaker
+    retry_after_ms: int | None = None  # refused: when a probe may go (None: reset only)
+    probe: str = ""  # allowed as the half-open breaker's probe: its marker
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +98,13 @@ class ToolCallResult:
     count: int  # repetitions in a row of the latest cycle of tool calls
     opened: bool  # this response's tool call opened the breaker
     cycle: int  # calls per cycle (1: the same call repeated; 0: no tool call)
+
+
+class ProbeResult(enum.Enum):
+    STALE = 0  # the breaker moved on (reset, reopened, a newer probe): nothing changed
+    CLOSED = 1
+    REOPENED = 2
+    RELEASED = 3  # the probe failed or was cut: still open, the next call probes
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,15 +152,34 @@ class BreakerClient:
             run_id,
             agent or "",
             team or "",
+            limits.cooldown_seconds * 1000,
+            self.probe_lease_ms,
         ]
         return keys, args
+
+    @property
+    def probe_lease_ms(self) -> int:
+        """How long a probe may be out before another call probes: the longest an
+        upstream call waits (a stream's chunks can outlast it; its result then counts
+        for nothing)."""
+        return int(self._settings.upstream_timeout_seconds * 1000)
 
     @staticmethod
     def gate_outcome(result: list) -> GateResult:
         if int(result[0]) == 1:
-            return GateResult(True, None, 0, int(result[1]), int(result[2]), False)
-        _, reason, spent, steps, repeats, new = result
-        return GateResult(False, _s(reason), int(spent), int(steps), int(repeats), bool(int(new)))
+            _, steps, repeats, probe = result
+            return GateResult(True, None, 0, int(steps), int(repeats), False, None, _s(probe))
+        _, reason, spent, steps, repeats, new, retry = result
+        retry_ms = int(retry)
+        return GateResult(
+            False,
+            _s(reason),
+            int(spent),
+            int(steps),
+            int(repeats),
+            bool(int(new)),
+            retry_ms if retry_ms >= 0 else None,
+        )
 
     async def gate(
         self,
@@ -179,6 +216,27 @@ class BreakerClient:
             agent or "",
             team or "",
             limits.max_cycle,
+        ]
+        return keys, args
+
+    def probe_call(
+        self,
+        run_id: str,
+        agent: str | None,
+        probe: str,
+        completed: bool,
+        team: str | None = None,
+    ) -> tuple[list[str], list[int | str]]:
+        """probe.lua's keys and args, without the two finish.lua appends."""
+        keys = [breaker_key(run_id), STREAM_KEY, run_key(run_id), history_key(run_id)]
+        args: list[int | str] = [
+            probe,
+            "1" if completed else "0",
+            self._expire_at(),
+            self._settings.events.stream_maxlen,
+            run_id,
+            agent or "",
+            team or "",
         ]
         return keys, args
 

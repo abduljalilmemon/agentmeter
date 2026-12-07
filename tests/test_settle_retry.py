@@ -66,7 +66,7 @@ def test_a_failed_settle_is_recorded_by_the_retry(
         assert metric(c, "am_settle_failures_total") == 0
     assert redis_db.hget(run_key("rt"), "reserved") == "0"
     # The request's attempt asked for the tool-call check; the retry doesn't.
-    assert calls[0] == {"check_tool_call": True, "tool_call": None}
+    assert calls[0] == {"check_tool_call": True, "tool_call": None, "completed": True}
     assert calls[1] == {}
     assert any("settle recorded on retry run_id=rt" in r.getMessage() for r in caplog.records)
     assert not [r for r in caplog.records if r.levelname == "ERROR"]

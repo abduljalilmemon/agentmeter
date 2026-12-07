@@ -91,7 +91,14 @@ def create_app(
     app.state.metrics = metrics
 
     @app.get("/metrics")
-    async def prometheus_metrics() -> Response:
+    async def prometheus_metrics(request: Request) -> Response:
+        """Open unless ``metrics_token`` is set; then its bearer token (or the admin
+        token) is required, as the metrics name agents and teams and show their spend."""
+        cfg: Settings = request.app.state.settings
+        if cfg.metrics_token is not None:
+            tokens = [cfg.metrics_token, cfg.admin_token]
+            if not any(t and _bearer_matches(request, t.get_secret_value()) for t in tokens):
+                return _unauthorized("Invalid or missing metrics token")
         return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/runs/{run_id}")
@@ -196,14 +203,14 @@ def _admin_denied(request: Request, run_id: str) -> JSONResponse | None:
     if cfg.admin_token is None:
         return JSONResponse({"detail": "Not Found"}, status_code=404)
     if not _bearer_matches(request, cfg.admin_token.get_secret_value()):
-        return JSONResponse(
-            {"detail": "Invalid or missing admin token"},
-            status_code=401,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        return _unauthorized("Invalid or missing admin token")
     if not is_valid_id(run_id):
         return JSONResponse({"detail": "Invalid run id"}, status_code=400)
     return None
+
+
+def _unauthorized(detail: str) -> JSONResponse:
+    return JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
 
 
 def _bearer_matches(request: Request, token: str) -> bool:

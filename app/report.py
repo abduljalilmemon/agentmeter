@@ -80,11 +80,12 @@ async def run_report(client: redis.Redis, run_id: str) -> dict[str, Any] | None:
         "reserved_usd": _usd(reserved),
         "reserved_micro": reserved,
         "breaker": {
-            "state": "open" if breaker else "closed",
+            "state": ("half_open" if "probe_ms" in breaker else "open") if breaker else "closed",
             "reason": breaker.get("reason"),
             "source": breaker.get("source"),
             "steps": int(breaker["steps"]) if "steps" in breaker else None,
             "opened_ms": int(breaker["opened_ms"]) if "opened_ms" in breaker else None,
+            "probe_ms": int(breaker["probe_ms"]) if "probe_ms" in breaker else None,
         },
         "breaker_events": events,
     }

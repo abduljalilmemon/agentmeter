@@ -136,6 +136,9 @@ class SettleRetries:
 
     async def _attempt(self, item: PendingSettle, final: bool = False) -> None:
         try:
+            # A probe's reservation also ends its probe here, as not completed: the
+            # breaker stays open and the next call probes (a no-op if the first try did
+            # reach Redis, as probe.lua only acts on its own marker).
             result = await self._scripts.finish(item.reservation, item.actual, item.details)
         except (redis.RedisError, OSError) as exc:
             item.attempts += 1

@@ -18,7 +18,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
 from app import proxy
-from app.breaker import GateResult
+from app.breaker import GateResult, ProbeResult
 from app.budget import BudgetClient, Rejection, Reservation, SettleResult
 from app.call_scripts import CallScripts, Finished
 from app.config import MICRO_PER_USD, Settings
@@ -155,6 +155,12 @@ _BREAKER_MESSAGES = {
 def breaker_open(identity: Identity, gate: GateResult) -> JSONResponse:
     """The PLAN §3.3 429 for an OPEN breaker. Money is formatted as in budget_exhausted."""
     reason = gate.reason or "loop"
+    retry_s = None if gate.retry_after_ms is None else -(-gate.retry_after_ms // 1000)
+    then = (
+        f"It lets one call through again in {retry_s} s, or an admin can reset it with "
+        if retry_s is not None
+        else "An admin can reset it with "
+    )
     response = JSONResponse(
         status_code=429,
         content={
@@ -162,7 +168,7 @@ def breaker_open(identity: Identity, gate: GateResult) -> JSONResponse:
                 "message": (
                     f"Circuit breaker open for run {identity.run_id}: "
                     f"{_BREAKER_MESSAGES.get(reason, reason)}. Spent so far "
-                    f"{_usd(gate.spent)} USD. An admin can reset it with "
+                    f"{_usd(gate.spent)} USD. {then}"
                     f"POST /admin/runs/{identity.run_id}/reset"
                 ),
                 "type": "agentmeter_breaker_open",
@@ -170,12 +176,16 @@ def breaker_open(identity: Identity, gate: GateResult) -> JSONResponse:
                 "run_id": identity.run_id,
                 "spent_usd": _usd(gate.spent),
                 "steps": gate.steps,
+                "retry_after_seconds": retry_s,
                 "param": None,
                 "code": _BREAKER_CODES.get(reason, "breaker_open"),
             }
         },
     )
+    # The SDKs' own retries come within seconds, far too soon: the caller decides.
     response.headers["x-should-retry"] = "false"
+    if retry_s is not None:
+        response.headers["retry-after"] = str(retry_s)
     return response
 
 
@@ -223,12 +233,14 @@ class _Settlement:
         how: str,
         tokens: tuple[int, int],
         tool_call: ToolCallCheck | None = None,
+        completed: bool = False,
         **extra: Any,
     ) -> None:
         """``tokens`` = the (prompt, completion) tokens ``actual`` was priced from.
 
         With ``tool_call``, the response-side loop check runs in the same script as the
-        settle (finish.lua): one Redis round trip for both.
+        settle (finish.lua): one Redis round trip for both. ``completed``: the upstream
+        returned a whole response (only that lets a half-open breaker's probe close it).
         """
         if self.done:
             return
@@ -250,6 +262,7 @@ class _Settlement:
                     details,
                     check_tool_call=tool_call is not None,
                     tool_call=tool_call.fingerprint if tool_call else None,
+                    completed=completed,
                 )
                 outcome = finished.settle
             except (redis.RedisError, OSError) as exc:
@@ -281,6 +294,8 @@ class _Settlement:
                 finished.tool_calls,
                 finished.tool_call_cycle,
             )
+        if finished is not None and finished.probe is not None:
+            self._probe_ended(finished.probe, finished.tool_calls)
         # DEBUG, not INFO: one line per call cost measurable CPU under load, and the
         # call_settled event in am:events already records the same facts durably.
         # A failed settle is logged at ERROR above.
@@ -297,6 +312,25 @@ class _Settlement:
             outcome.value if outcome else "error",
             details,
         )
+
+    def _probe_ended(self, probe: ProbeResult, tool_calls: int | None) -> None:
+        run_id = self._ctx.identity.run_id
+        if self._metrics is not None:
+            self._metrics.record_probe(probe.name.lower())
+        match probe:
+            case ProbeResult.REOPENED:
+                if self._metrics is not None:
+                    self._metrics.record_trip("loop")
+                log.warning(
+                    "breaker reopened run_id=%s reason=loop source=response_tool_calls "
+                    "probe=1 count=%s",
+                    run_id,
+                    tool_calls,
+                )
+            case ProbeResult.CLOSED:
+                log.warning("breaker closed run_id=%s how=probe", run_id)
+            case ProbeResult.RELEASED:
+                log.info("breaker probe failed run_id=%s (still open)", run_id)
 
 
 async def _heartbeat(
@@ -355,10 +389,13 @@ async def _settle_forwarded(
                     "estimate:no_usage",
                     ctx.worst_case_tokens,
                     check,
+                    completed=True,
                     status=status,
                 )
             else:
-                await settle(ctx.cost(*tokens), "usage", tokens, check, status=status)
+                await settle(
+                    ctx.cost(*tokens), "usage", tokens, check, completed=True, status=status
+                )
         case proxy.Outcome.UPSTREAM_ERROR | proxy.Outcome.UNREACHABLE:
             await settle(0, forwarded.outcome.value, (0, 0), status=status)
         case proxy.Outcome.TIMEOUT:
@@ -435,12 +472,13 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
             metrics.record_trip(gate.reason)
         log.log(
             logging.WARNING if gate.opened_now else logging.INFO,
-            "breaker %s run_id=%s reason=%s steps=%d repeats=%d",
+            "breaker %s run_id=%s reason=%s steps=%d repeats=%d retry_after_ms=%s",
             "opened" if gate.opened_now else "open",
             identity.run_id,
             gate.reason,
             gate.steps,
             gate.repeats,
+            gate.retry_after_ms,
         )
         return breaker_open(identity, gate)
     if isinstance(admitted, Rejection):
@@ -456,6 +494,8 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
         )
         return budget_exhausted(identity, admitted)
     reserved = admitted
+    if reserved.probe:
+        log.warning("breaker half-open run_id=%s: this call is the probe", identity.run_id)
 
     settle = _Settlement(scripts, reserved, ctx, metrics, request.app.state.settle_retries)
     url = f"{cfg.upstream.rstrip('/')}/chat/completions"
@@ -482,7 +522,15 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
             check = (
                 None if result.cut else tool_call_check(identity, result.first_tool_call(), mask)
             )
-            await settle(actual, how, tokens, check, done=result.done, error=result.error)
+            await settle(
+                actual,
+                how,
+                tokens,
+                check,
+                completed=not result.cut,
+                done=result.done,
+                error=result.error,
+            )
             await observer(ctx, result)
 
         started = time.perf_counter()

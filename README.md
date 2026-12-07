@@ -89,6 +89,9 @@ Besides money, AgentMeter watches for an agent that's stuck. Each run has a **ci
 flowchart LR
     C["Closed<br/>calls go through"] -->|"stuck in a loop,<br/>or too many calls"| O["Open<br/>every call refused"]
     O -->|"an admin resets it"| C
+    O -->|"a wait is over<br/>(if turned on)"| H["Half-open<br/>one test call"]
+    H -->|"no loop this time"| C
+    H -->|"loops again"| O
     O -->|"7 days after<br/>the run's last call"| E["Run forgotten"]
 ```
 
@@ -99,6 +102,8 @@ The breaker opens when:
 - **The run makes more than 50 calls** (the step cap, a safety net for loops the other two checks miss).
 
 All three numbers can be changed, for everyone or for one agent. An agent that's *meant* to repeat (one that checks a status every minute, say) can send `X-AM-Loop-Exempt: true`.
+
+By default an open breaker stays open until an admin resets it. Set `loop.cooldown_seconds` and a breaker opened by a loop tries again by itself: after that many seconds it lets **one test call** through. If that call doesn't repeat the loop, the run carries on. If it does, the breaker opens again for another wait. The refusal says how long to wait (`retry_after_seconds`). A run stopped by the 50-call cap always needs a reset.
 
 Running out of money doesn't open the breaker. Calls are refused only while the budget is too low, and each refusal says which budget ran out.
 
@@ -160,7 +165,7 @@ A refused call gets HTTP status **429** with a normal OpenAI-style error, so the
   ![Run report page for a run stopped by the loop breaker](docs/run-report.png)
 
 - **Alerts:** set `alerts.webhook_url` to a Slack webhook. You get one message when a budget passes 50%, 75% and 90%, and one when a run is stopped. Each warning is sent only once.
-- **Charts:** every copy of AgentMeter serves numbers at `/metrics`, and `docker compose up` also starts Prometheus on [localhost:9090](http://localhost:9090).
+- **Charts:** every copy of AgentMeter serves numbers at `/metrics` (set `metrics_token` to require a password for them), and `docker compose up` also starts Prometheus on [localhost:9090](http://localhost:9090).
 
   ![The three plan metrics in Prometheus after the scripted loop agent ran](docs/prometheus.png)
 
@@ -184,6 +189,7 @@ loop:
   repeat_threshold: 3                 # same request this many times: stop
   step_cap: 50                        # more calls than this: stop
   consecutive_tool_calls: 3           # same tool call (or circle of calls) this many times: stop
+  cooldown_seconds: 300               # after 5 minutes, let one test call through (0 = wait for a reset)
 alerts:
   thresholds: [0.5, 0.75, 0.9]
   webhook_url: ${ALERT_WEBHOOK}

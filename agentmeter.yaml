@@ -19,8 +19,10 @@ loop:
   consecutive_tool_calls: 3  # same tool call in K responses in a row -> opens (loop)
   max_cycle: 3               # ...or a cycle of up to 3 tool calls (A, B, A, B) repeated K times
   mask_volatile: true        # ignore UUIDs, date-times, timestamps, hex ids when comparing
+  cooldown_seconds: 0        # > 0: a loop breaker lets one probe call through after this long
   agents: {}                 # per-agent overrides, e.g. status-poller: {repeat_threshold: 20}
-# admin_token: set AGENTMETER_ADMIN_TOKEN to enable POST /admin/runs/{id}/reset
+# admin_token: set AGENTMETER_ADMIN_TOKEN to enable POST /admin/runs/{id}/reset and GET /runs/{id}
+# metrics_token: set AGENTMETER_METRICS_TOKEN to require a bearer token on GET /metrics
 log_level: INFO     # DEBUG adds one "settled" line per call; or AGENTMETER_LOG_LEVEL
 alerts:
   thresholds: [0.5, 0.75, 0.9]   # of each budget level's limit, measured on spent

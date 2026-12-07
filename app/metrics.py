@@ -12,6 +12,8 @@ Proxy (GET /metrics on every replica):
     am_spend_usd_total{agent,team}          USD settled (actual cost), by agent and team
     am_breaker_trips_total{reason}          breaker openings: loop | step_cap (once per
                                             opening, not per refused call)
+    am_breaker_probes_total{result}         half-open probe calls that ended: closed |
+                                            reopened | released (failed or cut) | stale
     am_proxy_overhead_seconds{outcome}      time in the proxy, upstream excluded (below);
                                             outcome = forwarded | refused
     am_settle_failures_total                settles given up on: cost not recorded
@@ -68,6 +70,12 @@ class ProxyMetrics:
         self.breaker_trips = Counter(
             "am_breaker_trips", "Circuit breaker openings", ["reason"], registry=r
         )
+        self.breaker_probes = Counter(
+            "am_breaker_probes",
+            "Half-open breaker probe calls, by what they did to the breaker",
+            ["result"],
+            registry=r,
+        )
         self.overhead = Histogram(
             "am_proxy_overhead_seconds",
             "Time spent in the proxy, upstream time excluded",
@@ -96,6 +104,9 @@ class ProxyMetrics:
 
     def record_trip(self, reason: str) -> None:
         self.breaker_trips.labels(reason).inc()
+
+    def record_probe(self, result: str) -> None:
+        self.breaker_probes.labels(result).inc()
 
 
 class WorkerMetrics:

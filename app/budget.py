@@ -109,6 +109,9 @@ class Reservation:
     run_id: str = ""
     agent: str | None = None
     team: str | None = None
+    # Set when this call is a half-open breaker's probe (app/breaker.py): the marker
+    # finish.lua needs to close or reopen that breaker.
+    probe: str = ""
 
     @property
     def key(self) -> str:

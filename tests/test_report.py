@@ -81,6 +81,7 @@ def test_report_matches_the_sum_of_call_settled_events(
         "source": None,
         "steps": None,
         "opened_ms": None,
+        "probe_ms": None,
     }
     assert report["breaker_events"] == []
 

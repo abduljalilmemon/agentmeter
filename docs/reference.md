@@ -28,7 +28,19 @@ The call that opens the breaker is refused too, and a refused call reserves noth
 
 After a successful response, the response side is checked as well. The run keeps its last responses' first tool calls (name plus canonical, masked arguments). When the latest ones are the same call repeated `consecutive_tool_calls` times in a row, or a cycle of up to `loop.max_cycle` calls (A, B, A, B... or A, B, C, A, B, C...) repeated that many times, the breaker opens with `reason=loop` for the next call; the `breaker_open` event carries `count` and `cycle`. A response without a tool call breaks every cycle, and a cut stream doesn't count.
 
-An OPEN breaker stays open until an admin resets it (see [Admin](#admin)) or the run's keys expire with its budget.
+An OPEN breaker stays open until an admin resets it (see [Admin](#admin)) or the run's keys expire with its budget, unless `loop.cooldown_seconds` is set.
+
+**Half-open.** With `loop.cooldown_seconds` above 0, a breaker opened for a loop lets one call through `cooldown_seconds` after it opened. That call is the probe:
+
+- **While it's out**, every other call of the run is still refused.
+- **It goes through every check**, so if it sends the looping request again, the breaker reopens right away and that call is refused.
+- **Once its response is in**, the breaker closes, unless the response's tool call repeats the loop (the same cycle once more), which reopens it.
+- **A reopened breaker** waits a fresh `cooldown_seconds`. There's no limit on how many times it reopens; the step cap still applies.
+- **A probe that fails or is cut** (upstream error, timeout, client gone) shows nothing either way. The breaker stays open and the next call is the probe. So does a probe the budget refuses.
+- **A probe that never reports back** (the replica crashed) blocks probing for at most `upstream_timeout_seconds`; then the next call is the probe.
+- **A step-cap breaker** never goes half-open: a reset is the only way on.
+
+The 429 for a loop breaker then carries `retry_after_seconds` and a `Retry-After` header (`x-should-retry: false` stays, so the SDKs don't retry on their own), and the run report shows `"state": "half_open"` while a probe is out. Each probe that ends is counted in `am_breaker_probes_total`.
 
 ## How a call is budgeted
 
@@ -69,11 +81,11 @@ Errors use OpenAI's error shape, so SDKs raise their usual exception types.
 ```json
 {"error": {
   "type": "agentmeter_breaker_open", "reason": "loop", "run_id": "ticket-4711",
-  "spent_usd": 0.000042, "steps": 4,
+  "spent_usd": 0.000042, "steps": 4, "retry_after_seconds": null,
   "message": "Circuit breaker open for run ticket-4711: ...", "param": null, "code": "loop_detected"}}
 ```
 
-`reason` is `loop` (code `loop_detected`) or `step_cap` (code `step_cap_reached`). `spent_usd` is formatted as in the budget 429.
+`reason` is `loop` (code `loop_detected`) or `step_cap` (code `step_cap_reached`). `spent_usd` is formatted as in the budget 429. `retry_after_seconds` is when the breaker lets a probe call through (see [half-open](#how-a-run-is-stopped)), also sent as a `Retry-After` header. It's `null`, with no header, when only an admin reset helps: a step-cap breaker, or `loop.cooldown_seconds: 0`.
 
 **400 Bad request:**
 
@@ -112,7 +124,8 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 |---|---|---|
 | `call_settled` | `settle.lua`, once per call | `run`, `agent`, `team`, `model`, `prompt_tokens`, `completion_tokens`, `cost_micro`, `estimate_micro`, `how` (`usage`, `tiktoken`, `estimate:*`, ...), `reservation`, `reservation_state` (`released` or `gone`) |
 | `threshold_crossed` | `settle.lua` | `level` (`run`, `agent`, `team`), `key`, `threshold_bp`, `spent`, `limit`, and the `run`, `agent`, `team` of the call that crossed it |
-| `breaker_open` | `gate.lua`, `toolcall.lua` | `run`, `agent`, `team`, `reason`, `source`, `spent`, and `steps` (request repeats or step cap: the run's step count) or `count` (response side: identical tool calls in a row) |
+| `breaker_open` | `gate.lua`, `toolcall.lua`, `probe.lua` | `run`, `agent`, `team`, `reason`, `source`, `spent`, and `steps` (request repeats or step cap: the run's step count) or `count` and `cycle` (response side: repetitions of a tool-call cycle). `probe: 1` when a half-open probe reopened it. |
+| `breaker_closed` | `probe.lua` | `run`, `agent`, `team`, `how` (`probe`), `spent`: a half-open probe closed the breaker. Not posted as an alert. |
 
 All values are strings: money in integer micro-USD, thresholds in integer basis points. The stream is capped with `XADD MAXLEN ~ events.stream_maxlen`.
 
@@ -139,14 +152,15 @@ Example post:
 
 ### Metrics
 
-Every proxy replica serves `GET /metrics`, and the alert worker serves its own on port `worker_metrics_port` (9101). `docker compose up` also starts Prometheus on [localhost:9090](http://localhost:9090), scraping the proxy and the worker ([deploy/prometheus.yml](../deploy/prometheus.yml)).
+Every proxy replica serves `GET /metrics`. It's open by default, as Prometheus scrapes without credentials; set `metrics_token` to require `Authorization: Bearer <metrics_token>` (the admin token works too), and give Prometheus the token with `authorization: {credentials_file: ...}` in its scrape config. The alert worker serves its own on port `worker_metrics_port` (9101), which has no token: keep that port private. Then the alert worker serves its own on port `worker_metrics_port` (9101). `docker compose up` also starts Prometheus on [localhost:9090](http://localhost:9090), scraping the proxy and the worker ([deploy/prometheus.yml](../deploy/prometheus.yml)).
 
 ![The three plan metrics in Prometheus after the scripted loop agent ran](prometheus.png)
 
 | Metric | Type | Labels | Definition |
 |---|---|---|---|
 | `am_spend_usd_total` | counter | `agent`, `team` | USD settled (the actual cost of each call), added when the call settles. |
-| `am_breaker_trips_total` | counter | `reason` (`loop`, `step_cap`) | Breaker openings, counted once when a breaker opens, not for each call it then refuses. |
+| `am_breaker_trips_total` | counter | `reason` (`loop`, `step_cap`) | Breaker openings, counted once when a breaker opens, not for each call it then refuses. A probe that reopens it counts again. |
+| `am_breaker_probes_total` | counter | `result` (`closed`, `reopened`, `released`, `stale`) | Half-open probe calls that ended. `released`: the probe failed or was cut. `stale`: the breaker had moved on (reset, or a newer probe after this one's lease ran out). |
 | `am_proxy_overhead_seconds` | histogram | `outcome` (`forwarded`, `refused`) | Time spent in the proxy with the upstream excluded (see below). |
 | `am_requests_total` | counter | `status`, `reason`, `level` | `/v1/chat/completions` responses. For a 429, `reason` is `budget`, `loop` or `step_cap`, and `level` is `run`, `agent` or `team` for budget refusals. |
 | `am_settle_failures_total` | counter | none | Settles given up on after their retries (Redis unreachable for too long, a full retry queue, or a shutdown): that call's cost was not recorded. |
@@ -179,7 +193,7 @@ curl localhost:8080/runs/ticket-4711 -H "Authorization: Bearer $AGENTMETER_ADMIN
  "cost_usd": 4.2e-05, "cost_micro": 42, "estimate_usd": 0.001904, "estimate_micro": 1904,
  "limit_usd": 0.5, "limit_micro": 500000, "spent_usd": 4.2e-05, "spent_micro": 42,
  "reserved_usd": 0.0, "reserved_micro": 0,
- "breaker": {"state": "open", "reason": "loop", "source": "response_tool_calls", "steps": null, "opened_ms": 1795657058732},
+ "breaker": {"state": "open", "reason": "loop", "source": "response_tool_calls", "steps": null, "opened_ms": 1795657058732, "probe_ms": null},
  "breaker_events": [{"event": "open", "reason": "loop", "source": "response_tool_calls", "count": 3, "at_ms": 1795657058732}]}
 ```
 
@@ -237,6 +251,7 @@ loop:
   step_cap: 50
   consecutive_tool_calls: 3
   max_cycle: 3
+  cooldown_seconds: 0  # > 0: a loop breaker lets one probe call through after this long
   agents:            # per-agent overrides (X-AM-Agent), e.g. for a legitimate poller
     status-poller: {repeat_threshold: 20, step_cap: 500}
 alerts:
@@ -271,9 +286,11 @@ events:
 | `loop.consecutive_tool_calls` | `3` | The same tool call in this many responses in a row, or a cycle of tool calls repeated this many times, opens the breaker (`loop`) for the next call. At least 2. |
 | `loop.max_cycle` | `3` | The longest cycle of response tool calls looked for (1 to 10). `1` only catches the same call in a row. |
 | `loop.mask_volatile` | `true` | Mask UUIDs, date-times, Unix timestamps and long hex ids in loop fingerprints. Global only. |
-| `loop.agents.<name>` | none | Overrides of `repeat_threshold`, `step_cap`, `consecutive_tool_calls` and `max_cycle` for one agent. |
+| `loop.cooldown_seconds` | `0` | Seconds after a loop opened the breaker before it lets one probe call through (half-open, see [How a run is stopped](#how-a-run-is-stopped)). `0`: it stays open until an admin reset. Never applies to the step cap. |
+| `loop.agents.<name>` | none | Overrides of `repeat_threshold`, `step_cap`, `consecutive_tool_calls`, `max_cycle` and `cooldown_seconds` for one agent. |
 | `log_level` | `INFO` | Log level of the proxy and the alert worker: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (any case). `DEBUG` adds one `settled` line per call. |
-| `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`. Unset or empty disables the endpoint (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
+| `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`, `GET /runs/{id}` and the run page. Unset or empty disables them (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
+| `metrics_token` | unset | Bearer token for `GET /metrics` (the admin token is accepted too). Unset or empty: `/metrics` is open. Prefer `AGENTMETER_METRICS_TOKEN`. |
 | `alerts.thresholds` | `[0.5, 0.75, 0.9]` | Alert thresholds as ratios, stored as integer basis points. Strictly increasing, finer than 1 bp is rejected. |
 | `alerts.webhook_url` | unset | Slack-compatible incoming webhook for the worker. Unset or empty: alerts are only logged. |
 | `alerts.retry_idle_seconds` | `30` | A failed webhook post is retried once it has been pending this long. |
@@ -320,7 +337,7 @@ Budget state in Redis (all values integer micro-USD):
 | `am:b:team:{team}:{YYYYMM}` | the same fields, per UTC month |
 | `am:r:{id}` | one in-flight reservation: `amount` and its level keys (a short-lived `settled` tombstone after settle) |
 | `am:resv` | sorted set of in-flight reservation ids, scored by expiry in Unix ms from Redis `TIME` |
-| `am:brk:{run_id}` | the run's breaker; present means OPEN: `reason`, `source`, `steps`, `opened_ms` |
+| `am:brk:{run_id}` | the run's breaker; present means OPEN: `reason`, `source`, `steps`, `opened_ms`, and `probe_ms` while a half-open probe is out |
 | `am:steps:{run_id}` | the run's step count |
 | `am:fp:{run_id}` | request fingerprint → times seen |
 | `am:tch:{run_id}` | the run's last response tool-call fingerprints, newest first (a list of at most `consecutive_tool_calls × max_cycle`). The older `am:tc:{run_id}` hash is no longer written; it expires, and a reset deletes it. |
@@ -345,7 +362,8 @@ The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, 
 - **Reclaiming takes time:** a crashed call's reservation is held until `reservation_ttl_seconds` has passed and the next sweep runs. That blocks budget for up to an hour by default; it never allows overspend.
 - **Reasoning models must be listed:** AgentMeter injects `max_completion_tokens` only for models in `max_completion_tokens_models`. A new reasoning model that isn't listed gets `max_tokens` and the provider rejects the call. Add it to the list, or set `max_completion_tokens` in the request yourself. A limit the client sets is never renamed.
 - **Loop detection is heuristic:** only the last two messages of a request and the first tool call of a response are compared. Response-side cycles longer than `max_cycle`, and loops that change a small number or a word each turn (a counter, `attempt 3`), aren't detected: masking those would make pagination look like a loop. The step cap is the backstop. Polling agents that legitimately repeat should send `X-AM-Loop-Exempt: true` or get a per-agent override.
-- **Breaker state is per run only:** there is no agent-wide or team-wide breaker, and an OPEN breaker never closes on its own (no half-open state) before its keys expire with the run.
+- **Breaker state is per run only:** there is no agent-wide or team-wide breaker. A loop breaker closes on its own only with `loop.cooldown_seconds` set, and only after a probe call that doesn't repeat the loop. A probe is judged by its own request and its first tool call, so an agent that loops with a cycle longer than one call can get one probe through per cool-down before the cycle shows again.
+- **The worker's `/metrics` has no token:** only the proxy's `/metrics` can require `metrics_token`. Keep `worker_metrics_port` off public networks.
 - **Alerts are at least once:** if the worker dies after the webhook accepted a post but before the `XACK`, that alert is posted again. An alert that keeps failing is retried every `retry_idle_seconds` up to `max_attempts` deliveries, then dead-lettered; an entry trimmed from the stream by `MAXLEN` while still pending is dropped.
 - **No alerts for reserved money:** thresholds are measured on `spent` only, so a burst of large in-flight reservations alerts only once those calls settle.
 - **Metrics are per replica:** each replica runs a single uvicorn process (no `--workers`), so there is no prometheus_client multiprocess mode; scale with more replicas. Each replica and the worker keep their own counters, which reset when the process restarts (Prometheus' `rate()` and `increase()` handle resets). Sum across instances in queries.

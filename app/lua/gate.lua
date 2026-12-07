@@ -1,7 +1,8 @@
 -- gate.lua: the per-run circuit breaker, step cap and request-loop check (PLAN §3.2, §3.3).
 -- Runs once per request, before reserve.lua. A refused call reserves nothing.
 --
--- KEYS[1]  breaker      am:brk:{run}    hash; present = OPEN (reason, source, steps, opened_ms)
+-- KEYS[1]  breaker      am:brk:{run}    hash; present = OPEN (reason, source, steps,
+--                                       opened_ms; probe_ms while HALF-OPEN)
 -- KEYS[2]  step count   am:steps:{run}  integer
 -- KEYS[3]  fingerprints am:fp:{run}     hash: fingerprint -> times seen
 -- KEYS[4]  run budget   am:b:run:{run}  read only (spent, for the 429 body)
@@ -13,12 +14,22 @@
 -- ARGV[4]  absolute expiry, unix seconds (the run key's: these keys share its TTL)
 -- ARGV[5]  stream MAXLEN (approximate)
 -- ARGV[6..8]  run id, agent, team (for the event; "" when absent)
+-- ARGV[9]  cool-down, ms: a breaker opened for a loop lets one probe call through this
+--          long after it opened (0 = it stays open until an admin reset)
+-- ARGV[10] probe lease, ms: while a probe is out, other calls are refused for at most
+--          this long (then a new probe may go; the old one can't finish the job)
 --
 -- Returns
---   {1, steps, repeats}                      allowed
---   {0, reason, spent, steps, repeats, new}  refused; new = 1 if this call opened it
+--   {1, steps, repeats, probe}                         allowed; probe = the probe's
+--                                                      marker (its probe_ms), or ""
+--   {0, reason, spent, steps, repeats, new, retry_ms}  refused; new = 1 if this call
+--                                                      opened it; retry_ms = when a probe
+--                                                      may go, or -1 (admin reset only)
 --
--- The call that opens the breaker is refused too.
+-- The call that opens the breaker is refused too. A probe goes through every check
+-- below like any call, so if it repeats a looping request it opens the breaker again
+-- (a fresh cool-down). Otherwise finish.lua (probe.lua) closes or reopens the breaker
+-- once its response is in.
 
 local brk_key, steps_key, fp_key, run_key = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local stream, history = KEYS[5], KEYS[6]
@@ -28,37 +39,73 @@ local fingerprint = ARGV[3]
 local expire_at = ARGV[4]
 local maxlen = ARGV[5]
 local run_id, agent, team = ARGV[6], ARGV[7], ARGV[8]
+local cooldown_ms = tonumber(ARGV[9])
+local lease_ms = tonumber(ARGV[10])
+
+local function now_ms()
+  local t = redis.call('TIME')
+  return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+end
 
 local function spent()
   return redis.call('HGET', run_key, 'spent') or '0'
 end
 
 local function open(reason, source, steps)
-  local t = redis.call('TIME')
-  local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+  local now = now_ms()
+  redis.call('DEL', brk_key)  -- a probe that reopens it: no probe_ms left behind
   redis.call('HSET', brk_key, 'reason', reason, 'source', source, 'steps', steps,
-    'opened_ms', string.format('%.0f', now_ms))
+    'opened_ms', string.format('%.0f', now))
   redis.call('EXPIREAT', brk_key, expire_at)
   redis.call('XADD', stream, 'MAXLEN', '~', maxlen, '*',
     'type', 'breaker_open', 'run', run_id, 'agent', agent, 'team', team,
     'reason', reason, 'source', source, 'steps', steps, 'spent', spent())
   redis.call('RPUSH', history, cjson.encode({event = 'open', reason = reason,
-    source = source, steps = steps, at_ms = string.format('%.0f', now_ms)}))
+    source = source, steps = steps, at_ms = string.format('%.0f', now)}))
   redis.call('LTRIM', history, -20, -1)
   redis.call('EXPIREAT', history, expire_at)
 end
 
-local reason = redis.call('HGET', brk_key, 'reason')
+-- When a call refused for `reason` may try again: -1 = only after an admin reset.
+local function first_retry(reason)
+  if reason == 'loop' and cooldown_ms > 0 then
+    return cooldown_ms
+  end
+  return -1
+end
+
+local probe = ''
+local brk = redis.call('HMGET', brk_key, 'reason', 'opened_ms', 'probe_ms')
+local reason = brk[1]
 if reason then
   local steps = tonumber(redis.call('GET', steps_key) or '0')
-  return {0, reason, spent(), steps, 0, 0}
+  if reason ~= 'loop' or cooldown_ms <= 0 then
+    return {0, reason, spent(), steps, 0, 0, -1}
+  end
+  local now = now_ms()
+  local wait = tonumber(brk[2] or '0') + cooldown_ms - now
+  if brk[3] then  -- HALF-OPEN: a probe is out
+    wait = math.max(wait, tonumber(brk[3]) + lease_ms - now)
+  end
+  if wait > 0 then
+    if brk[3] then
+      wait = math.min(wait, cooldown_ms)  -- a hint: the probe usually ends much sooner
+    end
+    return {0, reason, spent(), steps, 0, 0, wait}
+  end
+  -- Cooled down (or the last probe's lease ran out): this call is the probe.
+  probe = string.format('%.0f', now)
+  redis.call('HSET', brk_key, 'probe_ms', probe)
+  redis.call('RPUSH', history, cjson.encode({event = 'half_open', at_ms = probe}))
+  redis.call('LTRIM', history, -20, -1)
+  redis.call('EXPIREAT', history, expire_at)
 end
 
 local steps = redis.call('INCR', steps_key)
 redis.call('EXPIREAT', steps_key, expire_at)
 if steps > step_cap then
   open('step_cap', 'step_cap', steps)
-  return {0, 'step_cap', spent(), steps, 0, 1}
+  return {0, 'step_cap', spent(), steps, 0, 1, -1}
 end
 
 local repeats = 0
@@ -67,8 +114,8 @@ if fingerprint ~= '' then
   redis.call('EXPIREAT', fp_key, expire_at)
   if repeats >= threshold then
     open('loop', 'request_repeats', steps)
-    return {0, 'loop', spent(), steps, repeats, 1}
+    return {0, 'loop', spent(), steps, repeats, 1, first_retry('loop')}
   end
 end
 
-return {1, steps, repeats}
+return {1, steps, repeats, probe}

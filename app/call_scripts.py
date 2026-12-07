@@ -5,7 +5,8 @@ record. A CPU profile put the four round trips at about a fifth of the proxy's C
 call, so they are paired:
 
 - ``admit`` runs gate.lua then reserve.lua (before the call is forwarded).
-- ``finish`` runs settle.lua then, when asked, toolcall.lua (after the response).
+- ``finish`` runs settle.lua then, when asked, toolcall.lua, then, for a half-open
+  breaker's probe call, probe.lua (after the response).
 
 The paired scripts are composed from the existing files, not copies of them: each part's
 source is wrapped, unchanged, in ``local function <name>(KEYS, ARGV) ... end`` in front
@@ -16,13 +17,13 @@ settle and toolcall keep a single definition, and their own tests cover the logi
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
 import redis.asyncio as redis
 
-from app.breaker import BreakerClient, GateResult
+from app.breaker import BreakerClient, GateResult, ProbeResult
 from app.budget import SETTLE_RESULTS, BudgetClient, Rejection, Reservation, SettleResult
 from app.identity import Identity
 
@@ -45,6 +46,7 @@ class Finished:
     tool_calls: int | None  # repetitions of the latest tool-call cycle; None: not checked
     breaker_opened: bool  # this response's tool call opened the breaker
     tool_call_cycle: int = 0  # calls per cycle (1: the same call in a row)
+    probe: ProbeResult | None = None  # what a probe call did to the breaker; None: no probe
 
 
 class CallScripts:
@@ -52,7 +54,7 @@ class CallScripts:
         self._budget = budget
         self._breaker = breaker
         self._admit = client.register_script(compose("admit", "gate", "reserve"))
-        self._finish = client.register_script(compose("finish", "settle", "toolcall"))
+        self._finish = client.register_script(compose("finish", "settle", "toolcall", "probe"))
 
     async def admit(
         self,
@@ -64,7 +66,8 @@ class CallScripts:
         """Breaker gate, then budget reserve, atomically.
 
         Returns the refusing ``GateResult`` (nothing reserved), the refusing level's
-        ``Rejection``, or the ``Reservation``.
+        ``Rejection``, or the ``Reservation`` (with ``probe`` set when the call is a
+        half-open breaker's probe).
         """
         gate_keys, gate_args = self._breaker.gate_call(
             identity.run_id, identity.agent, fingerprint, identity.team
@@ -77,7 +80,10 @@ class CallScripts:
         gate = self._breaker.gate_outcome(reply[0])
         if not gate.allowed:
             return gate
-        return self._budget.reserve_outcome(reservation, reply[1])
+        outcome = self._budget.reserve_outcome(reservation, reply[1])
+        if gate.probe and isinstance(outcome, Reservation):
+            return replace(outcome, probe=gate.probe)
+        return outcome
 
     async def finish(
         self,
@@ -87,24 +93,38 @@ class CallScripts:
         *,
         check_tool_call: bool = False,
         tool_call: str | None = None,
+        completed: bool = False,
     ) -> Finished:
-        """Settle, then (with ``check_tool_call``) the response tool-call loop check.
+        """Settle, then (with ``check_tool_call``) the response tool-call loop check,
+        then, if the reservation is a probe, the probe's verdict on the breaker.
 
         ``tool_call`` is the fingerprint of the response's first tool call, or None when
-        the response had none (which breaks the streak).
+        the response had none (which breaks the streak). ``completed``: the call returned
+        a whole response (a probe that failed or was cut can't close the breaker).
         """
         keys, args = self._budget.settle_call(reservation, actual, details)
-        all_keys: list[str] = [*keys]
-        all_args: list[str | int] = [len(keys), len(args), *args]
+        tc_keys: list[str] = []
+        tc_args: list[int | str] = []
         if check_tool_call:
             tc_keys, tc_args = self._breaker.tool_call_call(
                 reservation.run_id, reservation.agent, tool_call, reservation.team
             )
-            all_keys += tc_keys
-            all_args += tc_args
+        all_keys = [*keys, *tc_keys]
+        all_args = [len(keys), len(args), len(tc_keys), len(tc_args), *args, *tc_args]
+        if reservation.probe:
+            p_keys, p_args = self._breaker.probe_call(
+                reservation.run_id,
+                reservation.agent,
+                reservation.probe,
+                completed,
+                reservation.team,
+            )
+            all_keys += p_keys
+            all_args += p_args
         reply = await self._finish(keys=all_keys, args=all_args)
         settled = SETTLE_RESULTS[int(reply[0])]
+        probe = ProbeResult(int(reply[4])) if int(reply[4]) >= 0 else None
         if not check_tool_call:
-            return Finished(settled, None, False)
-        streak = self._breaker.tool_call_outcome(reply[1:])
-        return Finished(settled, streak.count, streak.opened, streak.cycle)
+            return Finished(settled, None, False, probe=probe)
+        streak = self._breaker.tool_call_outcome(reply[1:4])
+        return Finished(settled, streak.count, streak.opened, streak.cycle, probe)

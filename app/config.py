@@ -125,6 +125,7 @@ class LoopOverride(_Model):
     step_cap: int | None = Field(default=None, ge=1)
     consecutive_tool_calls: int | None = Field(default=None, ge=2)
     max_cycle: int | None = Field(default=None, ge=1, le=MAX_CYCLE_LIMIT)
+    cooldown_seconds: int | None = Field(default=None, ge=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +134,7 @@ class LoopLimits:
     step_cap: int
     consecutive_tool_calls: int
     max_cycle: int = 3
+    cooldown_seconds: int = 0
 
 
 class LoopConfig(_Model):
@@ -147,6 +149,11 @@ class LoopConfig(_Model):
     # Mask UUIDs, date-times, Unix timestamps and long hex ids in loop fingerprints, so a
     # loop that carries a fresh value each turn still repeats (app/loops.py).
     mask_volatile: bool = True
+    # A breaker opened for a loop lets one probe call through this long after it opened
+    # (half-open). The probe closes it, unless it repeats the loop, which reopens it for
+    # another cool-down. 0: a loop breaker stays open until an admin reset. A step-cap
+    # breaker always waits for a reset.
+    cooldown_seconds: int = Field(default=0, ge=0)
     agents: dict[str, LoopOverride] = Field(default_factory=dict)
 
     def limits_for(self, agent: str | None) -> LoopLimits:
@@ -161,6 +168,7 @@ class LoopConfig(_Model):
             pick("step_cap"),
             pick("consecutive_tool_calls"),
             pick("max_cycle"),
+            pick("cooldown_seconds"),
         )
 
 
@@ -249,6 +257,9 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # Bearer token for /admin/*. Unset (or empty) disables the admin endpoints (404).
     admin_token: SecretStr | None = None
+    # Bearer token for GET /metrics (the admin token works too). Unset: /metrics is open,
+    # as Prometheus scrapes it without credentials by default.
+    metrics_token: SecretStr | None = None
     # A run's budget key lives this long after its last reserve.
     run_ttl_seconds: int = Field(default=7 * 86_400, gt=0)
     # An unsettled reservation is released by the sweeper this long after its last
@@ -272,7 +283,7 @@ class Settings(BaseSettings):
             raise ValueError("max_completion_tokens_models: empty model name")
         return names
 
-    @field_validator("admin_token", mode="before")
+    @field_validator("admin_token", "metrics_token", mode="before")
     @classmethod
     def _empty_token_is_none(cls, v: Any) -> Any:
         return None if v is None or (isinstance(v, str) and not v.strip()) else v
