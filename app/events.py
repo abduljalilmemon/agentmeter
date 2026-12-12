@@ -13,8 +13,12 @@ exists exactly when the state change it describes happened:
                                     agent, team
     breaker_open       gate.lua,    a run's breaker opened
                        toolcall.lua fields: run, agent, team, reason, source, spent, and
-                                    steps (gate: request repeats, step cap) or count
-                                    (toolcall: identical tool calls in a row)
+                       probe.lua    steps (gate: request repeats, step cap) or count and
+                                    cycle (toolcall: a repeated cycle of tool calls)
+                       agenttrip.lua  with level=agent: an agent's breaker opened
+                                    fields: level, agent, team, run (the last run stopped),
+                                    reason (runs_stopped), runs, open_ms
+    breaker_closed     probe.lua    a half-open probe closed a run's breaker
 
 Every field is a string; money is integer micro-USD, thresholds integer basis points.
 Each XADD uses ``MAXLEN ~ events.stream_maxlen``.
@@ -114,6 +118,15 @@ def _alert_text(fields: Mapping[str, str]) -> str:
             f":warning: AgentMeter: {fields.get('level', '?')} budget `{key}` crossed "
             f"{format_bp(_int(fields, 'threshold_bp'))}: spent {format_usd(spent)} of "
             f"{format_usd(limit)} (last call: {_who(fields)})"
+        )
+    if kind == BREAKER_OPEN and fields.get("level") == "agent":
+        agent = fields.get("agent", "?")
+        minutes = _int(fields, "open_ms") // 60_000
+        return (
+            f":no_entry: AgentMeter: agent `{agent}` STOPPED: {fields.get('runs', '?')} of "
+            f"its runs were stopped recently (last: {fields.get('run', '?')}). Every call "
+            f"of the agent is refused for {minutes} min. "
+            f"Reset: POST /admin/agents/{agent}/reset"
         )
     if kind == BREAKER_OPEN:
         run = fields.get("run", "?")

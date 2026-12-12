@@ -13,8 +13,9 @@
 -- ARGV[5 ..]  settle.lua's args, then toolcall.lua's args; the rest are probe.lua's
 --             (none: this call isn't a breaker probe)
 --
--- Returns {settle code, count, opened, cycle, probe}: count, opened and cycle are
--- toolcall.lua's reply (0, 0, 0 without the check), probe is probe.lua's (-1 without).
+-- Returns {settle code, count, opened, cycle, probe, agent_opened}: count, opened and
+-- cycle are toolcall.lua's reply (0, 0, 0 without the check), probe is probe.lua's code
+-- (-1 without), agent_opened = 1 if either opened the agent's breaker.
 --
 -- The effects are exactly those of running the scripts one after the other. The
 -- tool-call check runs whatever settle returns (also for a duplicate settle), and its
@@ -35,7 +36,7 @@ local a = 5  -- next ARGV
 local code = settle(slice(KEYS, 1, skeys), slice(ARGV, a, a + sargs - 1))
 a = a + sargs
 
-local streak, k = {0, 0, 0}, 0
+local streak, k = {0, 0, 0, 0}, 0
 if tkeys > 0 then
   local args = slice(ARGV, a, a + targs - 1)
   k = tonumber(args[2])
@@ -43,11 +44,12 @@ if tkeys > 0 then
   a = a + targs
 end
 
-local probed = -1
+local probed = {-1, 0}
 if #KEYS > skeys + tkeys then
   local args = slice(ARGV, a, #ARGV)
   args[#args + 1] = streak[1]
   args[#args + 1] = k
   probed = probe(slice(KEYS, skeys + tkeys + 1, #KEYS), args)
 end
-return {code, streak[1], streak[2], streak[3], probed}
+return {code, streak[1], streak[2], streak[3], probed[1],
+  math.max(streak[4], probed[2])}

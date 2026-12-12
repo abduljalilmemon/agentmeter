@@ -318,3 +318,22 @@ def test_breaker_alert_text_for_response_side_trip() -> None:
     )
     assert "after 3 identical tool calls in a row" in text
     assert "steps" not in text
+
+
+def test_breaker_alert_text_for_an_agent() -> None:
+    text = alert_text(
+        {
+            "type": "breaker_open",
+            "level": "agent",
+            "agent": "support-bot",
+            "team": "core",
+            "run": "r7",
+            "reason": "runs_stopped",
+            "runs": "5",
+            "open_ms": "900000",
+        },
+        "1-0",
+    )
+    assert text.startswith(":no_entry: AgentMeter: agent `support-bot` STOPPED: 5 of its runs")
+    assert "(last: r7)" in text and "refused for 15 min" in text
+    assert "POST /admin/agents/support-bot/reset" in text and text.endswith("(event 1-0)")

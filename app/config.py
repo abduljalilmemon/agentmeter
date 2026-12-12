@@ -126,6 +126,7 @@ class LoopOverride(_Model):
     consecutive_tool_calls: int | None = Field(default=None, ge=2)
     max_cycle: int | None = Field(default=None, ge=1, le=MAX_CYCLE_LIMIT)
     cooldown_seconds: int | None = Field(default=None, ge=0)
+    agent_breaker_runs: int | None = Field(default=None, ge=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +136,20 @@ class LoopLimits:
     consecutive_tool_calls: int
     max_cycle: int = 3
     cooldown_seconds: int = 0
+    agent_breaker_runs: int = 0
+
+
+class AgentBreakerConfig(_Model):
+    """Stop a whole agent when many of its runs are stopped at once (a bad deploy, a
+    broken tool every run depends on). Counted per agent (X-AM-Agent); runs without an
+    agent are never counted."""
+
+    # This many distinct runs of one agent stopped (loop or step cap) within
+    # window_seconds open the agent's breaker. 0: off.
+    runs: int = Field(default=0, ge=0)
+    window_seconds: int = Field(default=600, gt=0)
+    # It closes by itself after this long (or with POST /admin/agents/{agent}/reset).
+    open_seconds: int = Field(default=900, gt=0)
 
 
 class LoopConfig(_Model):
@@ -154,6 +169,7 @@ class LoopConfig(_Model):
     # another cool-down. 0: a loop breaker stays open until an admin reset. A step-cap
     # breaker always waits for a reset.
     cooldown_seconds: int = Field(default=0, ge=0)
+    agent_breaker: AgentBreakerConfig = Field(default_factory=AgentBreakerConfig)
     agents: dict[str, LoopOverride] = Field(default_factory=dict)
 
     def limits_for(self, agent: str | None) -> LoopLimits:
@@ -169,6 +185,9 @@ class LoopConfig(_Model):
             pick("consecutive_tool_calls"),
             pick("max_cycle"),
             pick("cooldown_seconds"),
+            override.agent_breaker_runs
+            if override and override.agent_breaker_runs is not None
+            else self.agent_breaker.runs,
         )
 
 
@@ -267,6 +286,9 @@ class Settings(BaseSettings):
     reservation_ttl_seconds: int = Field(default=3_600, gt=0)
     # A live stream pushes its reservation's expiry forward this often.
     reservation_heartbeat_seconds: float = Field(default=60.0, gt=0)
+    # A file on local disk that keeps failed settles across a restart (app/settle_journal.py).
+    # Unset: they're retried from memory only. One file per replica, never shared.
+    settle_journal: str | None = None
     # How often each replica sweeps expired reservations.
     sweep_interval_seconds: float = Field(default=30.0, gt=0)
 
@@ -282,6 +304,11 @@ class Settings(BaseSettings):
         if any(not name for name in names):
             raise ValueError("max_completion_tokens_models: empty model name")
         return names
+
+    @field_validator("settle_journal", mode="before")
+    @classmethod
+    def _empty_path_is_none(cls, v: Any) -> Any:
+        return None if isinstance(v, str) and not v.strip() else v
 
     @field_validator("admin_token", "metrics_token", mode="before")
     @classmethod

@@ -20,9 +20,14 @@ loop:
   max_cycle: 3               # ...or a cycle of up to 3 tool calls (A, B, A, B) repeated K times
   mask_volatile: true        # ignore UUIDs, date-times, timestamps, hex ids when comparing
   cooldown_seconds: 0        # > 0: a loop breaker lets one probe call through after this long
+  agent_breaker:             # stop a whole agent when many of its runs are stopped at once
+    runs: 0                  # this many runs stopped within window_seconds (0 = off)
+    window_seconds: 600
+    open_seconds: 900        # then every call of the agent is refused this long
   agents: {}                 # per-agent overrides, e.g. status-poller: {repeat_threshold: 20}
 # admin_token: set AGENTMETER_ADMIN_TOKEN to enable POST /admin/runs/{id}/reset and GET /runs/{id}
 # metrics_token: set AGENTMETER_METRICS_TOKEN to require a bearer token on GET /metrics
+# settle_journal: a local file that keeps failed settles across restarts (one per replica)
 log_level: INFO     # DEBUG adds one "settled" line per call; or AGENTMETER_LOG_LEVEL
 alerts:
   thresholds: [0.5, 0.75, 0.9]   # of each budget level's limit, measured on spent

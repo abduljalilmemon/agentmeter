@@ -26,6 +26,7 @@ from app.metrics import ProxyMetrics
 from app.pricing import PriceTable
 from app.report import run_report
 from app.report_page import page as report_page
+from app.settle_journal import SettleJournal
 from app.settle_retry import SettleRetries
 from app.sweeper import run_sweeper
 
@@ -72,8 +73,12 @@ def create_app(
         sweeper = asyncio.create_task(run_sweeper(app.state.budget, cfg.sweep_interval_seconds))
         # Failed settles are retried for half the settled tombstone's life (settle_retry.py).
         app.state.settle_retries = SettleRetries(
-            app.state.scripts, app.state.metrics, cfg.reservation_ttl_seconds / 2
+            app.state.scripts,
+            app.state.metrics,
+            cfg.reservation_ttl_seconds / 2,
+            journal=SettleJournal(cfg.settle_journal) if cfg.settle_journal else None,
         )
+        app.state.settle_retries.restore()  # what the last process left pending
         retrier = asyncio.create_task(app.state.settle_retries.run())
         try:
             yield
@@ -163,6 +168,38 @@ def create_app(
             }
         )
 
+    @app.get("/agents/{agent}/breaker")
+    async def get_agent_breaker(agent: str, request: Request) -> JSONResponse:
+        """The agent's breaker: open (with why and when it closes) or closed."""
+        if (denied := _admin_denied(request, agent, "agent")) is not None:
+            return denied
+        try:
+            breaker = await request.app.state.breaker.agent_breaker(agent)
+        except (redis.RedisError, OSError):
+            log.exception("agent breaker read failed agent=%s", agent)
+            return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
+        return JSONResponse(
+            {"agent": agent, "state": "open" if breaker else "closed", "breaker": breaker}
+        )
+
+    @app.post("/admin/agents/{agent}/reset")
+    async def reset_agent(agent: str, request: Request) -> JSONResponse:
+        """Close the agent's breaker and forget its stopped runs. Runs whose own breaker
+        is open stay stopped (reset them with /admin/runs/{id}/reset)."""
+        if (denied := _admin_denied(request, agent, "agent")) is not None:
+            return denied
+        try:
+            result = await request.app.state.breaker.reset_agent(agent)
+        except (redis.RedisError, OSError):
+            log.exception("agent reset failed agent=%s", agent)
+            return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
+        log.warning(
+            "admin reset agent=%s breaker_was=%s runs_was=%d", agent, result.breaker, result.runs
+        )
+        return JSONResponse(
+            {"agent": agent, "reset": True, "breaker_was": result.breaker, "runs_was": result.runs}
+        )
+
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
         # Receive the whole request body before starting the overhead clock: the time the
@@ -196,16 +233,16 @@ def _warm_tokenizers(models: list[str]) -> None:
         encoding_for(model).encode("warm up")
 
 
-def _admin_denied(request: Request, run_id: str) -> JSONResponse | None:
+def _admin_denied(request: Request, name: str, what: str = "run") -> JSONResponse | None:
     """Admin endpoint rules: 404 without a configured token, 401 for a wrong or missing
-    bearer token, 400 for an invalid run id. None means the request may proceed."""
+    bearer token, 400 for an invalid run id (or agent). None means it may proceed."""
     cfg: Settings = request.app.state.settings
     if cfg.admin_token is None:
         return JSONResponse({"detail": "Not Found"}, status_code=404)
     if not _bearer_matches(request, cfg.admin_token.get_secret_value()):
         return _unauthorized("Invalid or missing admin token")
-    if not is_valid_id(run_id):
-        return JSONResponse({"detail": "Invalid run id"}, status_code=400)
+    if not is_valid_id(name):
+        return JSONResponse({"detail": f"Invalid {what} id"}, status_code=400)
     return None
 
 

@@ -8,6 +8,8 @@
 -- KEYS[4]  run budget   am:b:run:{run}  read only (spent, for the 429 body)
 -- KEYS[5]  event stream am:events       breaker_open is XADDed when it opens
 -- KEYS[6]  history      am:run:{run}:breaker  list of breaker events (last 20)
+-- KEYS[7]  agent breaker am:agbrk:{agent}  present = the whole agent is stopped
+-- KEYS[8]  agent trips   am:agtrips:{agent}  (agenttrip.lua)
 -- ARGV[1]  step cap
 -- ARGV[2]  repeat threshold
 -- ARGV[3]  request fingerprint, or "" (fewer than 2 messages, or loop-exempt)
@@ -18,13 +20,15 @@
 --          long after it opened (0 = it stays open until an admin reset)
 -- ARGV[10] probe lease, ms: while a probe is out, other calls are refused for at most
 --          this long (then a new probe may go; the old one can't finish the job)
+-- ARGV[11..13]  agent breaker: runs, window ms, open ms (agenttrip.lua; runs 0 = off)
 --
 -- Returns
 --   {1, steps, repeats, probe}                         allowed; probe = the probe's
 --                                                      marker (its probe_ms), or ""
---   {0, reason, spent, steps, repeats, new, retry_ms}  refused; new = 1 if this call
---                                                      opened it; retry_ms = when a probe
---                                                      may go, or -1 (admin reset only)
+--   {0, reason, spent, steps, repeats, new, retry_ms, agent_opened}
+--        refused; new = 1 if this call opened the run's breaker; retry_ms = when a call
+--        may go again, or -1 (admin reset only); agent_opened = 1 if that opening also
+--        opened the agent's breaker. reason "agent": the agent's breaker is open.
 --
 -- The call that opens the breaker is refused too. A probe goes through every check
 -- below like any call, so if it repeats a looping request it opens the breaker again
@@ -41,6 +45,8 @@ local maxlen = ARGV[5]
 local run_id, agent, team = ARGV[6], ARGV[7], ARGV[8]
 local cooldown_ms = tonumber(ARGV[9])
 local lease_ms = tonumber(ARGV[10])
+local agent_runs, agent_window_ms, agent_open_ms = ARGV[11], ARGV[12], ARGV[13]
+local agent_opened = 0
 
 local function now_ms()
   local t = redis.call('TIME')
@@ -64,6 +70,8 @@ local function open(reason, source, steps)
     source = source, steps = steps, at_ms = string.format('%.0f', now)}))
   redis.call('LTRIM', history, -20, -1)
   redis.call('EXPIREAT', history, expire_at)
+  agent_opened = agenttrip({KEYS[7], KEYS[8], stream}, {agent, team, run_id, agent_runs,
+    agent_window_ms, agent_open_ms, string.format('%.0f', now), maxlen})
 end
 
 -- When a call refused for `reason` may try again: -1 = only after an admin reset.
@@ -74,13 +82,22 @@ local function first_retry(reason)
   return -1
 end
 
+-- The agent's breaker first: while it's open, none of the agent's runs gets a step.
+if agent ~= '' then
+  local agent_left = redis.call('PTTL', KEYS[7])
+  if agent_left > 0 then
+    local steps = tonumber(redis.call('GET', steps_key) or '0')
+    return {0, 'agent', spent(), steps, 0, 0, agent_left, 0}
+  end
+end
+
 local probe = ''
 local brk = redis.call('HMGET', brk_key, 'reason', 'opened_ms', 'probe_ms')
 local reason = brk[1]
 if reason then
   local steps = tonumber(redis.call('GET', steps_key) or '0')
   if reason ~= 'loop' or cooldown_ms <= 0 then
-    return {0, reason, spent(), steps, 0, 0, -1}
+    return {0, reason, spent(), steps, 0, 0, -1, 0}
   end
   local now = now_ms()
   local wait = tonumber(brk[2] or '0') + cooldown_ms - now
@@ -91,7 +108,7 @@ if reason then
     if brk[3] then
       wait = math.min(wait, cooldown_ms)  -- a hint: the probe usually ends much sooner
     end
-    return {0, reason, spent(), steps, 0, 0, wait}
+    return {0, reason, spent(), steps, 0, 0, wait, 0}
   end
   -- Cooled down (or the last probe's lease ran out): this call is the probe.
   probe = string.format('%.0f', now)
@@ -105,7 +122,7 @@ local steps = redis.call('INCR', steps_key)
 redis.call('EXPIREAT', steps_key, expire_at)
 if steps > step_cap then
   open('step_cap', 'step_cap', steps)
-  return {0, 'step_cap', spent(), steps, 0, 1, -1}
+  return {0, 'step_cap', spent(), steps, 0, 1, -1, agent_opened}
 end
 
 local repeats = 0
@@ -114,7 +131,7 @@ if fingerprint ~= '' then
   redis.call('EXPIREAT', fp_key, expire_at)
   if repeats >= threshold then
     open('loop', 'request_repeats', steps)
-    return {0, 'loop', spent(), steps, repeats, 1, first_retry('loop')}
+    return {0, 'loop', spent(), steps, repeats, 1, first_retry('loop'), agent_opened}
   end
 end
 

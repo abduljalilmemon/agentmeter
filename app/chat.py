@@ -145,10 +145,15 @@ def budget_exhausted(identity: Identity, rejection: Rejection) -> JSONResponse:
     return response
 
 
-_BREAKER_CODES = {"loop": "loop_detected", "step_cap": "step_cap_reached"}
+_BREAKER_CODES = {
+    "loop": "loop_detected",
+    "step_cap": "step_cap_reached",
+    "agent": "agent_breaker_open",
+}
 _BREAKER_MESSAGES = {
     "loop": "the run repeated itself (same request or same tool call over and over)",
     "step_cap": "the run reached its step cap",
+    "agent": "too many of this agent's runs were stopped recently, so all of them are paused",
 }
 
 
@@ -156,23 +161,30 @@ def breaker_open(identity: Identity, gate: GateResult) -> JSONResponse:
     """The PLAN §3.3 429 for an OPEN breaker. Money is formatted as in budget_exhausted."""
     reason = gate.reason or "loop"
     retry_s = None if gate.retry_after_ms is None else -(-gate.retry_after_ms // 1000)
-    then = (
-        f"It lets one call through again in {retry_s} s, or an admin can reset it with "
-        if retry_s is not None
-        else "An admin can reset it with "
-    )
+    if reason == "agent":
+        subject = f"agent {identity.agent}"
+        reset = f"POST /admin/agents/{identity.agent}/reset"
+        then = f"It closes by itself in {retry_s} s, or an admin can reset it with "
+    else:
+        subject = f"run {identity.run_id}"
+        reset = f"POST /admin/runs/{identity.run_id}/reset"
+        then = (
+            f"It lets one call through again in {retry_s} s, or an admin can reset it with "
+            if retry_s is not None
+            else "An admin can reset it with "
+        )
     response = JSONResponse(
         status_code=429,
         content={
             "error": {
                 "message": (
-                    f"Circuit breaker open for run {identity.run_id}: "
-                    f"{_BREAKER_MESSAGES.get(reason, reason)}. Spent so far "
-                    f"{_usd(gate.spent)} USD. {then}"
-                    f"POST /admin/runs/{identity.run_id}/reset"
+                    f"Circuit breaker open for {subject}: "
+                    f"{_BREAKER_MESSAGES.get(reason, reason)}. Spent so far in this run "
+                    f"{_usd(gate.spent)} USD. {then}{reset}"
                 ),
                 "type": "agentmeter_breaker_open",
                 "reason": reason,
+                "level": "agent" if reason == "agent" else "run",
                 "run_id": identity.run_id,
                 "spent_usd": _usd(gate.spent),
                 "steps": gate.steps,
@@ -294,6 +306,8 @@ class _Settlement:
                 finished.tool_calls,
                 finished.tool_call_cycle,
             )
+        if finished is not None and finished.agent_opened:
+            self._agent_opened()
         if finished is not None and finished.probe is not None:
             self._probe_ended(finished.probe, finished.tool_calls)
         # DEBUG, not INFO: one line per call cost measurable CPU under load, and the
@@ -311,6 +325,16 @@ class _Settlement:
             how,
             outcome.value if outcome else "error",
             details,
+        )
+
+    def _agent_opened(self) -> None:
+        identity = self._ctx.identity
+        if self._metrics is not None:
+            self._metrics.record_trip("agent")
+        log.warning(
+            "agent breaker opened agent=%s (this run's breaker made it: run_id=%s)",
+            identity.agent,
+            identity.run_id,
         )
 
     def _probe_ended(self, probe: ProbeResult, tool_calls: int | None) -> None:
@@ -470,6 +494,13 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
         request.state.am_reason = gate.reason
         if gate.opened_now and gate.reason:
             metrics.record_trip(gate.reason)
+        if gate.agent_opened:
+            metrics.record_trip("agent")
+            log.warning(
+                "agent breaker opened agent=%s (this run's breaker made it: run_id=%s)",
+                identity.agent,
+                identity.run_id,
+            )
         log.log(
             logging.WARNING if gate.opened_now else logging.INFO,
             "breaker %s run_id=%s reason=%s steps=%d repeats=%d retry_after_ms=%s",

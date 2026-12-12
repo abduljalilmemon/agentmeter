@@ -9,6 +9,11 @@ Keys (all expire with the run's budget key, ``now + run_ttl_seconds``):
     am:fp:{run_id}      hash: request fingerprint -> times seen (repeat_threshold opens)
     am:tch:{run_id}     the run's last response tool-call fingerprints (a list, newest
                         first): the same call, or a cycle of calls, repeated opens it
+    am:agbrk:{agent}    the agent's breaker: present = every run of the agent is refused.
+                        Fields: reason (runs_stopped), runs, opened_ms, last_run. It
+                        expires after loop.agent_breaker.open_seconds.
+    am:agtrips:{agent}  ZSET: run id -> when its breaker last opened (ms), trimmed to
+                        loop.agent_breaker.window_seconds (agenttrip.lua)
 
 ``gate`` (gate.lua) runs before the budget reserve. ``record_tool_call`` (toolcall.lua)
 runs after a successful response. Both are atomic, so concurrent calls on any number of
@@ -22,6 +27,12 @@ response is in, probe.lua (in finish.lua) closes the breaker, or reopens it if t
 response's tool call repeats the loop. A probe that failed or was cut releases the mark,
 and the next call probes. A step-cap breaker never goes half-open.
 
+Agent breaker (``loop.agent_breaker.runs`` > 0): every time a run's breaker opens, the
+script that opens it also runs agenttrip.lua, which counts the run in its agent's trip
+set. ``runs`` distinct runs within ``window_seconds`` open the agent's breaker for
+``open_seconds``: gate.lua then refuses every call of that agent (reason ``agent``)
+before it counts a step. ``reset_agent`` closes it early.
+
 The proxy itself doesn't call ``gate`` and ``record_tool_call`` on their own: it runs
 gate.lua together with reserve.lua, and settle.lua together with toolcall.lua, as one
 script each (app/call_scripts.py), so a call costs two Redis round trips, not four.
@@ -33,7 +44,6 @@ import enum
 import json
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import redis.asyncio as redis
@@ -41,8 +51,8 @@ import redis.asyncio as redis
 from app.budget import run_key
 from app.config import LoopLimits, Settings
 from app.events import STREAM_KEY
+from app.lua_source import compose
 
-_LUA_DIR = Path(__file__).parent / "lua"
 _INT_FIELDS = frozenset({"steps", "opened_ms"})
 
 
@@ -69,6 +79,20 @@ def legacy_tool_calls_key(run_id: str) -> str:
     return f"am:tc:{run_id}"
 
 
+def agent_breaker_key(agent: str) -> str:
+    return f"am:agbrk:{agent}"
+
+
+def agent_trips_key(agent: str) -> str:
+    return f"am:agtrips:{agent}"
+
+
+def _agent_keys(agent: str | None) -> list[str]:
+    # A run without an agent has nothing to count: the scripts skip these keys (agent
+    # ""), but Redis still needs real key names.
+    return [agent_breaker_key(agent or ""), agent_trips_key(agent or "")]
+
+
 def history_key(run_id: str) -> str:
     """Breaker events for the run report: JSON entries, the last HISTORY_LEN."""
     return f"am:run:{run_id}:breaker"
@@ -89,8 +113,9 @@ class GateResult:
     steps: int
     repeats: int  # times this request's fingerprint has been seen, this call included
     opened_now: bool  # this call opened the breaker
-    retry_after_ms: int | None = None  # refused: when a probe may go (None: reset only)
+    retry_after_ms: int | None = None  # refused: when a call may go (None: reset only)
     probe: str = ""  # allowed as the half-open breaker's probe: its marker
+    agent_opened: bool = False  # opening the run's breaker also opened the agent's
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +123,7 @@ class ToolCallResult:
     count: int  # repetitions in a row of the latest cycle of tool calls
     opened: bool  # this response's tool call opened the breaker
     cycle: int  # calls per cycle (1: the same call repeated; 0: no tool call)
+    agent_opened: bool = False  # opening the run's breaker also opened the agent's
 
 
 class ProbeResult(enum.Enum):
@@ -113,18 +139,29 @@ class ResetResult:
     steps: int
 
 
+@dataclass(frozen=True, slots=True)
+class AgentResetResult:
+    breaker: dict[str, str | int] | None  # the agent breaker's fields, if it was open
+    runs: int  # stopped runs that were counted in the window
+
+
 class BreakerClient:
     def __init__(self, client: redis.Redis, settings: Settings) -> None:
         self._redis = client
         self._settings = settings
-        self._gate = client.register_script((_LUA_DIR / "gate.lua").read_text("utf-8"))
-        self._toolcall = client.register_script((_LUA_DIR / "toolcall.lua").read_text("utf-8"))
+        self._gate = client.register_script(compose("gate", "agenttrip"))
+        self._toolcall = client.register_script(compose("toolcall", "agenttrip"))
 
     def limits(self, agent: str | None) -> LoopLimits:
         return self._settings.loop.limits_for(agent)
 
     def _expire_at(self) -> int:
         return int(time.time()) + self._settings.run_ttl_seconds
+
+    def _agent_args(self, limits: LoopLimits) -> list[int | str]:
+        """agenttrip.lua's settings: runs, window ms, open ms."""
+        cfg = self._settings.loop.agent_breaker
+        return [limits.agent_breaker_runs, cfg.window_seconds * 1000, cfg.open_seconds * 1000]
 
     def gate_call(
         self,
@@ -142,6 +179,7 @@ class BreakerClient:
             run_key(run_id),
             STREAM_KEY,
             history_key(run_id),
+            *_agent_keys(agent),
         ]
         args: list[int | str] = [
             limits.step_cap,
@@ -154,6 +192,7 @@ class BreakerClient:
             team or "",
             limits.cooldown_seconds * 1000,
             self.probe_lease_ms,
+            *self._agent_args(limits),
         ]
         return keys, args
 
@@ -169,7 +208,7 @@ class BreakerClient:
         if int(result[0]) == 1:
             _, steps, repeats, probe = result
             return GateResult(True, None, 0, int(steps), int(repeats), False, None, _s(probe))
-        _, reason, spent, steps, repeats, new, retry = result
+        _, reason, spent, steps, repeats, new, retry, agent_opened = result
         retry_ms = int(retry)
         return GateResult(
             False,
@@ -179,6 +218,7 @@ class BreakerClient:
             int(repeats),
             bool(int(new)),
             retry_ms if retry_ms >= 0 else None,
+            agent_opened=bool(int(agent_opened)),
         )
 
     async def gate(
@@ -205,6 +245,7 @@ class BreakerClient:
             STREAM_KEY,
             run_key(run_id),
             history_key(run_id),
+            *_agent_keys(agent),
         ]
         limits = self.limits(agent)
         args: list[int | str] = [
@@ -216,6 +257,7 @@ class BreakerClient:
             agent or "",
             team or "",
             limits.max_cycle,
+            *self._agent_args(limits),
         ]
         return keys, args
 
@@ -228,7 +270,13 @@ class BreakerClient:
         team: str | None = None,
     ) -> tuple[list[str], list[int | str]]:
         """probe.lua's keys and args, without the two finish.lua appends."""
-        keys = [breaker_key(run_id), STREAM_KEY, run_key(run_id), history_key(run_id)]
+        keys = [
+            breaker_key(run_id),
+            STREAM_KEY,
+            run_key(run_id),
+            history_key(run_id),
+            *_agent_keys(agent),
+        ]
         args: list[int | str] = [
             probe,
             "1" if completed else "0",
@@ -237,13 +285,14 @@ class BreakerClient:
             run_id,
             agent or "",
             team or "",
+            *self._agent_args(self.limits(agent)),
         ]
         return keys, args
 
     @staticmethod
     def tool_call_outcome(result: list) -> ToolCallResult:
-        count, opened, cycle = (int(x) for x in result)
-        return ToolCallResult(count, bool(opened), cycle)
+        count, opened, cycle, agent_opened = (int(x) for x in result)
+        return ToolCallResult(count, bool(opened), cycle, bool(agent_opened))
 
     async def record_tool_call(
         self,
@@ -274,3 +323,32 @@ class BreakerClient:
         for name in _INT_FIELDS & fields.keys():
             fields[name] = int(fields[name])
         return ResetResult(fields or None, int(steps or 0))
+
+    async def reset_agent(self, agent: str) -> AgentResetResult:
+        """Close the agent's breaker and forget its stopped runs. Each run's own breaker
+        is left as it is: reset those one by one."""
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.hgetall(agent_breaker_key(agent))
+            pipe.zcard(agent_trips_key(agent))
+            pipe.delete(agent_breaker_key(agent), agent_trips_key(agent))
+            breaker, runs, _ = await pipe.execute()
+        fields: dict[str, str | int] = {_s(k): _s(v) for k, v in breaker.items()}
+        for name in ("runs", "opened_ms"):
+            if name in fields:
+                fields[name] = int(fields[name])
+        return AgentResetResult(fields or None, int(runs))
+
+    async def agent_breaker(self, agent: str) -> dict[str, str | int] | None:
+        """The agent breaker's fields plus ``closes_in_ms``, or None when it's closed."""
+        async with self._redis.pipeline(transaction=False) as pipe:
+            pipe.hgetall(agent_breaker_key(agent))
+            pipe.pttl(agent_breaker_key(agent))
+            breaker, ttl = await pipe.execute()
+        if not breaker:
+            return None
+        fields: dict[str, str | int] = {_s(k): _s(v) for k, v in breaker.items()}
+        for name in ("runs", "opened_ms"):
+            if name in fields:
+                fields[name] = int(fields[name])
+        fields["closes_in_ms"] = max(int(ttl), 0)
+        return fields

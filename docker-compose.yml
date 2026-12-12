@@ -33,6 +33,10 @@ services:
       AGENTMETER_UPSTREAM: http://mock_upstream:8000/v1
       ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
       AGENTMETER_ADMIN_TOKEN: ${AGENTMETER_ADMIN_TOKEN:-}
+      # Failed settles survive a restart of this container (one journal per replica).
+      AGENTMETER_SETTLE_JOURNAL: /var/lib/agentmeter/settles.jsonl
+    volumes:
+      - proxy-journal:/var/lib/agentmeter
     depends_on:
       redis:
         condition: service_healthy
@@ -63,3 +67,6 @@ services:
     depends_on:
       - proxy
       - worker
+
+volumes:
+  proxy-journal:

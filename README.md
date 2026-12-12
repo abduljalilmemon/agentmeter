@@ -105,6 +105,8 @@ All three numbers can be changed, for everyone or for one agent. An agent that's
 
 By default an open breaker stays open until an admin resets it. Set `loop.cooldown_seconds` and a breaker opened by a loop tries again by itself: after that many seconds it lets **one test call** through. If that call doesn't repeat the loop, the run carries on. If it does, the breaker opens again for another wait. The refusal says how long to wait (`retry_after_seconds`). A run stopped by the 50-call cap always needs a reset.
 
+Many runs of one agent stopped at once usually means something they all share is broken, like a bad deploy or a tool that's down. Set `loop.agent_breaker.runs` and AgentMeter then pauses the **whole agent** for a while (15 minutes by default) when that many of its runs are stopped within 10 minutes. An admin can lift it sooner with `POST /admin/agents/<agent>/reset`.
+
 Running out of money doesn't open the breaker. Calls are refused only while the budget is too low, and each refusal says which budget ran out.
 
 ## Try it in two minutes
@@ -169,6 +171,7 @@ A refused call gets HTTP status **429** with a normal OpenAI-style error, so the
 
   ![The three plan metrics in Prometheus after the scripted loop agent ran](docs/prometheus.png)
 
+- **Restarts don't lose costs:** if Redis is down when a call finishes, the cost is retried in the background. With `settle_journal` set (the compose file sets it), it's also saved to disk, so a restart in the meantime doesn't lose it.
 - **Reset a stopped run:** `curl -X POST localhost:8080/admin/runs/ticket-4711/reset -H "Authorization: Bearer $AGENTMETER_ADMIN_TOKEN"`. This reopens the run but doesn't give back money: a run that is out of budget stays out of budget.
 
 ## Settings

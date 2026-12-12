@@ -19,25 +19,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
-from pathlib import Path
 
 import redis.asyncio as redis
 
 from app.breaker import BreakerClient, GateResult, ProbeResult
 from app.budget import SETTLE_RESULTS, BudgetClient, Rejection, Reservation, SettleResult
 from app.identity import Identity
+from app.lua_source import compose
 
-_LUA_DIR = Path(__file__).parent / "lua"
-
-
-def _source(name: str) -> str:
-    return (_LUA_DIR / f"{name}.lua").read_text("utf-8")
-
-
-def compose(main: str, *parts: str) -> str:
-    """``main``'s source, preceded by each part wrapped as a local Lua function."""
-    wrapped = [f"local function {part}(KEYS, ARGV)\n{_source(part)}\nend\n" for part in parts]
-    return "".join(wrapped) + _source(main)
+__all__ = ["CallScripts", "Finished", "compose"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,14 +37,17 @@ class Finished:
     breaker_opened: bool  # this response's tool call opened the breaker
     tool_call_cycle: int = 0  # calls per cycle (1: the same call in a row)
     probe: ProbeResult | None = None  # what a probe call did to the breaker; None: no probe
+    agent_opened: bool = False  # the run's breaker opening also opened its agent's
 
 
 class CallScripts:
     def __init__(self, client: redis.Redis, budget: BudgetClient, breaker: BreakerClient) -> None:
         self._budget = budget
         self._breaker = breaker
-        self._admit = client.register_script(compose("admit", "gate", "reserve"))
-        self._finish = client.register_script(compose("finish", "settle", "toolcall", "probe"))
+        self._admit = client.register_script(compose("admit", "agenttrip", "gate", "reserve"))
+        self._finish = client.register_script(
+            compose("finish", "agenttrip", "settle", "toolcall", "probe")
+        )
 
     async def admit(
         self,
@@ -124,7 +117,8 @@ class CallScripts:
         reply = await self._finish(keys=all_keys, args=all_args)
         settled = SETTLE_RESULTS[int(reply[0])]
         probe = ProbeResult(int(reply[4])) if int(reply[4]) >= 0 else None
+        agent_opened = bool(int(reply[5]))
         if not check_tool_call:
-            return Finished(settled, None, False, probe=probe)
-        streak = self._breaker.tool_call_outcome(reply[1:4])
-        return Finished(settled, streak.count, streak.opened, streak.cycle, probe)
+            return Finished(settled, None, False, probe=probe, agent_opened=agent_opened)
+        streak = self._breaker.tool_call_outcome([*reply[1:4], 0])
+        return Finished(settled, streak.count, streak.opened, streak.cycle, probe, agent_opened)

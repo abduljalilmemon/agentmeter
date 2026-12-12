@@ -42,6 +42,15 @@ An OPEN breaker stays open until an admin resets it (see [Admin](#admin)) or the
 
 The 429 for a loop breaker then carries `retry_after_seconds` and a `Retry-After` header (`x-should-retry: false` stays, so the SDKs don't retry on their own), and the run report shows `"state": "half_open"` while a probe is out. Each probe that ends is counted in `am_breaker_probes_total`.
 
+**Agent breaker.** With `loop.agent_breaker.runs` above 0, a whole agent is stopped when that many of its runs (distinct run ids, with the same `X-AM-Agent`) have had their breaker opened within `loop.agent_breaker.window_seconds`. That's the sign of a problem every run shares, such as a bad deploy or a tool that's down. Then:
+
+- **Every call of the agent is refused** for `loop.agent_breaker.open_seconds`, new runs included, with `reason: "agent"` and `level: "agent"` (see [Errors](#errors)). Refused calls aren't steps and reserve nothing.
+- **It closes by itself** after `open_seconds`, or earlier with `POST /admin/agents/{agent}/reset`. Runs whose own breaker is open stay stopped.
+- **What counts:** any run breaker opening, for a loop or the step cap. A run counts once in the window however often its breaker reopens, so one stubborn run can't stop its agent. Runs without `X-AM-Agent` are never counted, and other agents carry on.
+- **The opening** is a `breaker_open` event with `level: agent`, posted as an alert, and counted in `am_breaker_trips_total{reason="agent"}`.
+
+The threshold can be set per agent (`loop.agents.<name>.agent_breaker_runs`, where `0` turns it off for that agent).
+
 ## How a call is budgeted
 
 1. **Estimate the worst case:**
@@ -85,7 +94,7 @@ Errors use OpenAI's error shape, so SDKs raise their usual exception types.
   "message": "Circuit breaker open for run ticket-4711: ...", "param": null, "code": "loop_detected"}}
 ```
 
-`reason` is `loop` (code `loop_detected`) or `step_cap` (code `step_cap_reached`). `spent_usd` is formatted as in the budget 429. `retry_after_seconds` is when the breaker lets a probe call through (see [half-open](#how-a-run-is-stopped)), also sent as a `Retry-After` header. It's `null`, with no header, when only an admin reset helps: a step-cap breaker, or `loop.cooldown_seconds: 0`.
+`reason` is `loop` (code `loop_detected`), `step_cap` (code `step_cap_reached`) or `agent` (code `agent_breaker_open`: the [agent breaker](#how-a-run-is-stopped) is open, and `retry_after_seconds` is when it closes). `level` is `run`, or `agent` for the agent breaker. `spent_usd` is formatted as in the budget 429. `retry_after_seconds` is when the breaker lets a probe call through (see [half-open](#how-a-run-is-stopped)), also sent as a `Retry-After` header. It's `null`, with no header, when only an admin reset helps: a step-cap breaker, or `loop.cooldown_seconds: 0`.
 
 **400 Bad request:**
 
@@ -152,7 +161,7 @@ Example post:
 
 ### Metrics
 
-Every proxy replica serves `GET /metrics`. It's open by default, as Prometheus scrapes without credentials; set `metrics_token` to require `Authorization: Bearer <metrics_token>` (the admin token works too), and give Prometheus the token with `authorization: {credentials_file: ...}` in its scrape config. The alert worker serves its own on port `worker_metrics_port` (9101), which has no token: keep that port private. Then the alert worker serves its own on port `worker_metrics_port` (9101). `docker compose up` also starts Prometheus on [localhost:9090](http://localhost:9090), scraping the proxy and the worker ([deploy/prometheus.yml](../deploy/prometheus.yml)).
+Every proxy replica serves `GET /metrics`. It's open by default, as Prometheus scrapes without credentials; set `metrics_token` to require `Authorization: Bearer <metrics_token>` (the admin token works too), and give Prometheus the token with `authorization: {credentials_file: ...}` in its scrape config. The alert worker serves its own on port `worker_metrics_port` (9101), which has no token: keep that port private. `docker compose up` also starts Prometheus on [localhost:9090](http://localhost:9090), scraping the proxy and the worker ([deploy/prometheus.yml](../deploy/prometheus.yml)).
 
 ![The three plan metrics in Prometheus after the scripted loop agent ran](prometheus.png)
 
@@ -230,6 +239,17 @@ The reset closes the run's breaker and clears its step count, request fingerprin
 
 The endpoint is enabled only when `admin_token` is set (for example with `AGENTMETER_ADMIN_TOKEN`). Without one it returns 404. A missing or wrong bearer token gives 401.
 
+The agent breaker has its own pair, with the same access rules:
+
+```bash
+curl localhost:8080/agents/support-bot/breaker -H "Authorization: Bearer $AGENTMETER_ADMIN_TOKEN"
+# {"agent": "support-bot", "state": "open", "breaker": {"reason": "runs_stopped", "runs": 5, "opened_ms": ..., "last_run": "r7", "closes_in_ms": 812000}}
+curl -X POST localhost:8080/admin/agents/support-bot/reset -H "Authorization: Bearer $AGENTMETER_ADMIN_TOKEN"
+# {"agent": "support-bot", "reset": true, "breaker_was": {...}, "runs_was": 5}
+```
+
+The agent reset closes the agent's breaker and forgets its counted runs. Each run's own breaker is left as it is.
+
 ## Configuration
 
 AgentMeter reads `agentmeter.yaml` (path from `AGENTMETER_CONFIG`). Money is written in USD and stored as integer micro-USD; amounts finer than 1 µUSD are rejected.
@@ -287,9 +307,13 @@ events:
 | `loop.max_cycle` | `3` | The longest cycle of response tool calls looked for (1 to 10). `1` only catches the same call in a row. |
 | `loop.mask_volatile` | `true` | Mask UUIDs, date-times, Unix timestamps and long hex ids in loop fingerprints. Global only. |
 | `loop.cooldown_seconds` | `0` | Seconds after a loop opened the breaker before it lets one probe call through (half-open, see [How a run is stopped](#how-a-run-is-stopped)). `0`: it stays open until an admin reset. Never applies to the step cap. |
-| `loop.agents.<name>` | none | Overrides of `repeat_threshold`, `step_cap`, `consecutive_tool_calls`, `max_cycle` and `cooldown_seconds` for one agent. |
+| `loop.agent_breaker.runs` | `0` | Stop a whole agent when this many of its runs were stopped within `window_seconds`. `0`: off. |
+| `loop.agent_breaker.window_seconds` | `600` | The window those runs are counted in. |
+| `loop.agent_breaker.open_seconds` | `900` | How long the agent stays stopped (or until `POST /admin/agents/{agent}/reset`). |
+| `loop.agents.<name>` | none | Overrides of `repeat_threshold`, `step_cap`, `consecutive_tool_calls`, `max_cycle`, `cooldown_seconds` and `agent_breaker_runs` for one agent. |
 | `log_level` | `INFO` | Log level of the proxy and the alert worker: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (any case). `DEBUG` adds one `settled` line per call. |
 | `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`, `GET /runs/{id}` and the run page. Unset or empty disables them (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
+| `settle_journal` | unset | A file on local disk that keeps failed settles across a restart; replayed at the next start. One file per replica, never shared. Unset: failed settles are retried from memory only. |
 | `metrics_token` | unset | Bearer token for `GET /metrics` (the admin token is accepted too). Unset or empty: `/metrics` is open. Prefer `AGENTMETER_METRICS_TOKEN`. |
 | `alerts.thresholds` | `[0.5, 0.75, 0.9]` | Alert thresholds as ratios, stored as integer basis points. Strictly increasing, finer than 1 bp is rejected. |
 | `alerts.webhook_url` | unset | Slack-compatible incoming webhook for the worker. Unset or empty: alerts are only logged. |
@@ -339,6 +363,8 @@ Budget state in Redis (all values integer micro-USD):
 | `am:resv` | sorted set of in-flight reservation ids, scored by expiry in Unix ms from Redis `TIME` |
 | `am:brk:{run_id}` | the run's breaker; present means OPEN: `reason`, `source`, `steps`, `opened_ms`, and `probe_ms` while a half-open probe is out |
 | `am:steps:{run_id}` | the run's step count |
+| `am:agbrk:{agent}` | the agent's breaker; present means OPEN: `reason` (`runs_stopped`), `runs`, `opened_ms`, `last_run`. Expires after `open_seconds`. |
+| `am:agtrips:{agent}` | sorted set: run id → when its breaker last opened (ms), trimmed to `window_seconds` |
 | `am:fp:{run_id}` | request fingerprint → times seen |
 | `am:tch:{run_id}` | the run's last response tool-call fingerprints, newest first (a list of at most `consecutive_tool_calls × max_cycle`). The older `am:tc:{run_id}` hash is no longer written; it expires, and a reset deletes it. |
 | `am:alert:{level}:{id}:{bp}` | one-shot flag of a threshold that has fired; expires with its budget key |
@@ -357,12 +383,14 @@ The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, 
 - **Cached tokens are charged in full:** prompt-cache discounts are ignored, so the recorded spend can be higher than the invoice (never lower).
 - **Single Redis node:** one request's keys span several hash slots, so Redis Cluster is not supported. Use a single primary, with replicas for failover if you need them.
 - **Clocks:** reservation expiry uses the Redis clock (`TIME` inside the scripts), so replicas never disagree about it. Day and month budget keys are named from each replica's own clock, so replicas should be NTP-synced. With skew, a call made near midnight UTC can land in a different day's key depending on which replica serves it.
-- **A failed settle is retried, but only for a while and only in memory:** if Redis is unreachable when a call settles, the settle is retried in the background with backoff (logged at WARNING when it's queued). Retries stop after half of `reservation_ttl_seconds`, because a later retry could count the cost twice. The cost is lost only if Redis stays unreachable that long, the retry queue is full (10,000), or the process stops first (a graceful shutdown tries each pending settle once more). Then it's logged at ERROR (`settle failed: cost NOT recorded`, with the run id, reservation id and amount) and counted in `am_settle_failures_total`, so it can be reconciled by hand. If the process is killed, the queued WARNING lines carry the same details. A failed settle's tool call isn't checked for a loop, because that check isn't safe to repeat.
+- **A failed settle is retried, but only for a while:** if Redis is unreachable when a call settles, the settle is retried in the background with backoff (logged at WARNING when it's queued). Retries stop after half of `reservation_ttl_seconds` from the first failure, counted on the wall clock across restarts, because a later retry could count the cost twice. With `settle_journal` set, pending settles are also written to local disk (fsynced before the call returns), kept there at shutdown and replayed at the next start; the compose file sets it, on a volume. Without it, a process that stops loses them. The cost is lost when Redis stays unreachable for the whole window, the retry queue is full (10,000), the journal can't be written and the process stops, or (without a journal) the process stops. Then it's logged at ERROR (`settle failed: cost NOT recorded`, with the run id, reservation id and amount) and counted in `am_settle_failures_total`, so it can be reconciled by hand. A failed settle's tool call isn't checked for a loop, because that check isn't safe to repeat.
+- **A journal belongs to one replica:** two processes must not share a `settle_journal` path. A replica that never comes back leaves its file; start a proxy on it within the retry window to replay it.
+- **A crash mid-call still loses that call's cost:** the journal only holds settles that were attempted. A call in flight when the process is killed is never settled; its reservation is released by the sweeper without adding any cost.
 - **A stream whose reservation is reclaimed is ended:** if a stream's heartbeat finds its reservation gone (Redis unreachable from that replica for longer than `reservation_ttl_seconds`), the stream ends with an `agentmeter_reservation_lost` error event at the next upstream chunk and settles from what was relayed.
 - **Reclaiming takes time:** a crashed call's reservation is held until `reservation_ttl_seconds` has passed and the next sweep runs. That blocks budget for up to an hour by default; it never allows overspend.
 - **Reasoning models must be listed:** AgentMeter injects `max_completion_tokens` only for models in `max_completion_tokens_models`. A new reasoning model that isn't listed gets `max_tokens` and the provider rejects the call. Add it to the list, or set `max_completion_tokens` in the request yourself. A limit the client sets is never renamed.
 - **Loop detection is heuristic:** only the last two messages of a request and the first tool call of a response are compared. Response-side cycles longer than `max_cycle`, and loops that change a small number or a word each turn (a counter, `attempt 3`), aren't detected: masking those would make pagination look like a loop. The step cap is the backstop. Polling agents that legitimately repeat should send `X-AM-Loop-Exempt: true` or get a per-agent override.
-- **Breaker state is per run only:** there is no agent-wide or team-wide breaker. A loop breaker closes on its own only with `loop.cooldown_seconds` set, and only after a probe call that doesn't repeat the loop. A probe is judged by its own request and its first tool call, so an agent that loops with a cycle longer than one call can get one probe through per cool-down before the cycle shows again.
+- **Breakers are per run and per agent:** there is no team-wide breaker. A loop breaker closes on its own only with `loop.cooldown_seconds` set, and only after a probe call that doesn't repeat the loop. A probe is judged by its own request and its first tool call, so an agent that loops with a cycle longer than one call can get one probe through per cool-down before the cycle shows again.
 - **The worker's `/metrics` has no token:** only the proxy's `/metrics` can require `metrics_token`. Keep `worker_metrics_port` off public networks.
 - **Alerts are at least once:** if the worker dies after the webhook accepted a post but before the `XACK`, that alert is posted again. An alert that keeps failing is retried every `retry_idle_seconds` up to `max_attempts` deliveries, then dead-lettered; an entry trimmed from the stream by `MAXLEN` while still pending is dropped.
 - **No alerts for reserved money:** thresholds are measured on `spent` only, so a burst of large in-flight reservations alerts only once those calls settle.
