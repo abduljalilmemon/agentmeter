@@ -131,8 +131,9 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 
 | `type` | Written by | Fields |
 |---|---|---|
-| `call_settled` | `settle.lua`, once per call | `run`, `agent`, `team`, `model`, `prompt_tokens`, `completion_tokens`, `cost_micro`, `estimate_micro`, `how` (`usage`, `tiktoken`, `estimate:*`, ...), `reservation`, `reservation_state` (`released`, `gone`, or `swept`). `cost_micro` is what the event added to `spent`, so the events of a run add up to its `spent`: a sweep's event has the estimate (`how: estimate:swept`), and a settle after it has the correction (actual − estimate, negative when the call cost less) with `actual_micro` and `swept_micro`. |
-| `threshold_crossed` | `settle.lua` | `level` (`run`, `agent`, `team`), `key`, `threshold_bp`, `spent`, `limit`, and the `run`, `agent`, `team` of the call that crossed it |
+| `call_settled` | `settle.lua`, once per call | `run`, `agent`, `team`, `model`, `prompt_tokens`, `completion_tokens`, `cached_tokens` (only when the provider reported cache reads), `cost_micro`, `estimate_micro`, `how` (`usage`, `tiktoken`, `estimate:*`, ...), `reservation`, `reservation_state` (`released`, `gone`, or `swept`). `cost_micro` is what the event added to `spent`, so the events of a run add up to its `spent`: a sweep's event has the estimate (`how: estimate:swept`), and a settle after it has the correction (actual − estimate, negative when the call cost less) with `actual_micro` and `swept_micro`. |
+| `threshold_crossed` | `settle.lua`, `sweep.lua` | `level` (`run`, `agent`, `team`), `key`, `threshold_bp`, `spent`, `limit`, and the `run`, `agent`, `team` of the call that crossed it |
+| `threshold_committed` | `reserve.lua` | The early warning (`alerts.committed_thresholds`): like `threshold_crossed`, with `committed` (spent plus money held by calls in progress) instead of `spent`. |
 | `breaker_open` | `gate.lua`, `toolcall.lua`, `probe.lua` | `run`, `agent`, `team`, `reason`, `source`, `spent`, and `steps` (request repeats or step cap: the run's step count) or `count` and `cycle` (response side: repetitions of a tool-call cycle). `probe: 1` when a half-open probe reopened it. |
 | `breaker_closed` | `probe.lua` | `run`, `agent`, `team`, `how` (`probe`), `spent`: a half-open probe closed the breaker. Not posted as an alert. |
 
@@ -142,9 +143,11 @@ All values are strings: money in integer micro-USD, thresholds in integer basis 
 
 **Thresholds fire once.** After a settle adds its cost, the script checks every level the call touched against every threshold: `spent * 10000 >= limit * threshold_bp`, measured on `spent`, not `spent + reserved`. The check uses integers only and stays exact for any limit below 2^53 µUSD. A crossing is written only if `SET NX` on its flag (`am:alert:run:{id}:5000`, `am:alert:agent:{name}:{day}:7500`, ...) succeeds, so each (level, threshold) fires exactly once, however many replicas settle at the same moment. A flag expires with its budget key: the run TTL, or the end of the agent's day or team's month plus grace. A single call that jumps from 40% to 95% fires 50, 75 and 90 together.
 
+**Early warning.** `alerts.committed_thresholds` (off by default) are checked when a call is admitted, on `spent + reserved` after its reservation: the money already spent plus what the calls in progress may spend. So a burst of large calls warns before they finish, not after. Each fires once per level, like the spent thresholds, with its own flags (`am:alert:committed:run:{id}:5000`, ...); a reservation that is refused warns nothing. Money released when calls cost less than their estimate doesn't re-arm a warning.
+
 **The alert worker** ([worker/alerts.py](../worker/alerts.py), the `worker` service in compose, or `python -m worker.alerts`) reads the stream in the consumer group `am:alerts`:
 
-- `threshold_crossed` and `breaker_open` are posted as Slack-compatible JSON, `{"text": "..."}`, to `alerts.webhook_url`. Other events are acknowledged without a post.
+- `threshold_crossed`, `threshold_committed` and `breaker_open` are posted as Slack-compatible JSON, `{"text": "..."}`, to `alerts.webhook_url`. Other events are acknowledged without a post.
 - An entry is acknowledged (`XACK`) only after the webhook answers 2xx. A failed post stays pending and is retried once it has been idle for `alerts.retry_idle_seconds`, by this worker or any other (`XAUTOCLAIM`). Delivery is at least once.
 - Without a `webhook_url`, alerts are logged at WARNING and acknowledged.
 - An alert delivered more than `alerts.max_attempts` times (default 10) is logged at ERROR, copied to the `am:alerts:dead` stream (with `event_id` and `attempts`) and acknowledged, so a poison alert stops being retried.
@@ -198,7 +201,7 @@ curl localhost:8080/runs/ticket-4711 -H "Authorization: Bearer $AGENTMETER_ADMIN
 
 ```json
 {"run_id": "ticket-4711", "agent": "support-bot", "team": "platform",
- "calls": 3, "steps": 3, "tokens": {"prompt": 30, "completion": 60, "total": 90},
+ "calls": 3, "steps": 3, "tokens": {"prompt": 30, "completion": 60, "total": 90, "cached": 0},
  "cost_usd": 4.2e-05, "cost_micro": 42, "estimate_usd": 0.001904, "estimate_micro": 1904,
  "limit_usd": 0.5, "limit_micro": 500000, "spent_usd": 4.2e-05, "spent_micro": 42,
  "reserved_usd": 0.0, "reserved_micro": 0,
@@ -208,7 +211,7 @@ curl localhost:8080/runs/ticket-4711 -H "Authorization: Bearer $AGENTMETER_ADMIN
 
 This is real output from the compose smoke test: the scripted broken-tool agent, stopped on call 4.
 
-- **Totals:** kept in Redis by the Lua scripts, not by scanning the event stream. Each settle adds to `am:run:{id}:stats` (`calls`, `prompt_tokens`, `completion_tokens`, `cost_micro`, `estimate_micro`).
+- **Totals:** kept in Redis by the Lua scripts, not by scanning the event stream. Each settle adds to `am:run:{id}:stats` (`calls`, `prompt_tokens`, `completion_tokens`, `cached_tokens`, `cost_micro`, `estimate_micro`).
 - **Breaker events:** each breaker opening appends an event to `am:run:{id}:breaker`, which keeps the last 20. An admin reset appends a `reset` event.
 - **Expiry:** both keys expire with the run's budget key.
 - **Fields:**
@@ -290,7 +293,7 @@ events:
 | `redis_url` | `redis://localhost:6379/0` | The Redis that holds budgets (single node, see limitations). |
 | `default_max_tokens` | `1024` | Injected when a request sets no output limit; also the estimate's output side. |
 | `max_completion_tokens_models` | `[o1, o3, o4-mini, gpt-5]` | Models that get the injected limit as `max_completion_tokens` instead of `max_tokens`, because they reject `max_tokens`. Matched like `pricing`: the exact name, or the name followed by `-`. Add newer reasoning models (for example `gpt-5.1`) here. |
-| `pricing.<model>` | none | `{input, output}` in USD per 1M tokens. Lookup is exact first, then the longest configured prefix followed by `-` (so `gpt-4o-mini-2024-07-18` uses `gpt-4o-mini`). |
+| `pricing.<model>` | none | `{input, output}` in USD per 1M tokens, and optionally `cached_input`: the price of prompt tokens the provider served from its cache (`usage.prompt_tokens_details.cached_tokens`). Without it, cached tokens cost the full input price. Lookup is exact first, then the longest configured prefix followed by `-` (so `gpt-4o-mini-2024-07-18` uses `gpt-4o-mini`). |
 | `budgets.default_run_usd` | `0.50` | The run limit when there is no `X-AM-Run-Budget` header. |
 | `budgets.agents.<name>.daily_usd` | none | The agent's limit per UTC day. |
 | `budgets.teams.<name>.monthly_usd` | none | The team's limit per UTC month. |
@@ -317,6 +320,7 @@ events:
 | `settle_journal` | unset | A file on local disk that keeps failed settles across a restart; replayed at the next start. One file per replica, never shared. Unset: failed settles are retried from memory only. |
 | `metrics_token` | unset | Bearer token for `GET /metrics` (the admin token is accepted too). Unset or empty: `/metrics` is open. Prefer `AGENTMETER_METRICS_TOKEN`. |
 | `alerts.thresholds` | `[0.5, 0.75, 0.9]` | Alert thresholds as ratios, stored as integer basis points. Strictly increasing, finer than 1 bp is rejected. |
+| `alerts.committed_thresholds` | `[]` | Early-warning thresholds on spent plus reserved, checked when a call is admitted (`threshold_committed`). Same rules as `thresholds`. Empty: off. |
 | `alerts.webhook_url` | unset | Slack-compatible incoming webhook for the worker. Unset or empty: alerts are only logged. |
 | `alerts.retry_idle_seconds` | `30` | A failed webhook post is retried once it has been pending this long. |
 | `alerts.webhook_timeout_seconds` | `10` | httpx timeout for one webhook post. |
@@ -381,7 +385,7 @@ The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, 
 ## Known limitations
 
 - **Image estimates are upper bounds, and only as good as the formula you configure:** a model with an `image` formula is counted by OpenAI's rules. The size is read from base64 `data:` URLs only; remote image URLs are never fetched, so they're counted at the most an image can cost (8 tiles, or `max_patches`), which can be far above the bill (settlement then charges the real usage). For patch models, `max_patches` should be the largest patch budget of any detail level the model accepts, so the estimate doesn't depend on the detail. A model without a formula still counts the flat `image_part_tokens`, which under-counts large images on models like gpt-4o-mini. Non-OpenAI image rules (for example Gemini's) aren't modelled.
-- **Cached tokens are charged in full:** prompt-cache discounts are ignored, so the recorded spend can be higher than the invoice (never lower).
+- **Cache discounts need a price:** prompt tokens served from the provider's cache are charged `cached_input` only when the model has one and the response reports them in `usage.prompt_tokens_details.cached_tokens` (OpenAI's format). Otherwise they cost the full input price, so the spend can be higher than the invoice, never lower. Cache writes that a provider bills above the input price aren't modelled. Reservations still estimate every prompt token at the full price.
 - **Single Redis node:** one request's keys span several hash slots, so Redis Cluster is not supported. Use a single primary, with replicas for failover if you need them.
 - **Clocks:** reservation expiry uses the Redis clock (`TIME` inside the scripts), so replicas never disagree about it. Day and month budget keys are named from each replica's own clock, so replicas should be NTP-synced. With skew, a call made near midnight UTC can land in a different day's key depending on which replica serves it.
 - **A failed settle is retried, but only for a while:** if Redis is unreachable when a call settles, the settle is retried in the background with backoff (logged at WARNING when it's queued). Retries stop after half of `reservation_ttl_seconds` from the first failure, counted on the wall clock across restarts, because a later retry could count the cost twice. With `settle_journal` set, pending settles are also written to local disk (fsynced before the call returns), kept there at shutdown and replayed at the next start; the compose file sets it, on a volume. Without it, a process that stops loses them. The cost is lost when Redis stays unreachable for the whole window, the retry queue is full (10,000), the journal can't be written and the process stops, or (without a journal) the process stops. Then it's logged at ERROR (`settle failed: cost NOT recorded`, with the run id, reservation id and amount) and counted in `am_settle_failures_total`, so it can be reconciled by hand. A failed settle's tool call isn't checked for a loop, because that check isn't safe to repeat.
@@ -394,6 +398,6 @@ The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, 
 - **Breakers are per run and per agent:** there is no team-wide breaker. A loop breaker closes on its own only with `loop.cooldown_seconds` set, and only after a probe call that doesn't repeat the loop. A probe is judged by its own request and its first tool call, so an agent that loops with a cycle longer than one call can get one probe through per cool-down before the cycle shows again.
 - **The worker's `/metrics` has no token:** only the proxy's `/metrics` can require `metrics_token`. Keep `worker_metrics_port` off public networks.
 - **Alerts are at least once:** if the worker dies after the webhook accepted a post but before the `XACK`, that alert is posted again. An alert that keeps failing is retried every `retry_idle_seconds` up to `max_attempts` deliveries, then dead-lettered; an entry trimmed from the stream by `MAXLEN` while still pending is dropped.
-- **No alerts for reserved money:** thresholds are measured on `spent` only, so a burst of large in-flight reservations alerts only once those calls settle.
+- **Spent alerts wait for settles:** `thresholds` are measured on `spent`, so a burst of large in-flight calls alerts only once they settle. Set `committed_thresholds` for a warning at admission time; it is measured on worst-case estimates, so it can warn about money that is never spent.
 - **Metrics are per replica:** each replica runs a single uvicorn process (no `--workers`), so there is no prometheus_client multiprocess mode; scale with more replicas. Each replica and the worker keep their own counters, which reset when the process restarts (Prometheus' `rate()` and `increase()` handle resets). Sum across instances in queries.
 - **Only `/v1/chat/completions`** is proxied. Other endpoints, including the Responses API and Anthropic's `/v1/messages`, are not.

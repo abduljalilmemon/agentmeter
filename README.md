@@ -207,7 +207,7 @@ Any setting can also be set with an environment variable, such as `AGENTMETER_UP
 
 - **It's not a full AI gateway.** No routing between models, no caching, no key storage. If you need those, you can put a gateway such as LiteLLM *behind* AgentMeter.
 - **Only chat completions** (`/v1/chat/completions`) go through it, with or without streaming.
-- **It errs on the safe side.** Prompt-cache discounts are ignored, so recorded spend can be a bit higher than your bill, never lower. Images are counted by the model's own rules when you give its `image` formula in the settings (as large as they could be, when the size is unknown); without one they get a fixed count, which can be too low for big images.
+- **It errs on the safe side.** Prompt-cache reads are charged the model's `cached_input` price when you set one, and the full input price otherwise, so recorded spend can be a bit higher than your bill, never lower. Images are counted by the model's own rules when you give its `image` formula in the settings (as large as they could be, when the size is unknown); without one they get a fixed count, which can be too low for big images.
 - **Loop detection is a best guess.** Values that change every turn, like timestamps and request IDs, are ignored when comparing, so those loops are caught. A loop that only changes a small number each time (`attempt 3`, `attempt 4`) isn't, because that would make normal paging look like a loop; the 50-call cap stops it instead.
 - **If Redis is down, calls are refused** (status 503), because no budget can be checked.
 

@@ -3,6 +3,7 @@
 -- KEYS[1]          reservation index  am:resv (ZSET: id -> expiry, unix ms, Redis clock)
 -- KEYS[2]          reservation hash   am:r:{id} (amount + level keys)
 -- KEYS[3..n+2]     level hashes       am:b:run:..., am:b:agent:..., am:b:team:...
+-- KEYS[n+3]        event stream       am:events (threshold_committed)
 -- ARGV[1]          reservation id
 -- ARGV[2]          estimate, integer micro-USD
 -- ARGV[3]          reservation TTL, milliseconds
@@ -11,6 +12,14 @@
 -- ARGV[6+3(i-1)]   level i "1" = limit is fixed at first write (HSETNX), "0" = always HSET
 -- ARGV[4+3n..6+3n] run id, agent, team ("" when absent): kept in the reservation hash so
 --                  a sweep can attribute the call (sweep.lua)
+-- ARGV[7+3n]       stream MAXLEN (approximate)
+-- ARGV[8+3n..]     committed thresholds in basis points, increasing (may be none)
+--
+-- Early warning: after a reservation, each level's committed amount (spent + reserved)
+-- is checked against the committed thresholds (thresholds.lua, composed in front of
+-- this script). Each (level key, threshold) fires threshold_committed once, like the
+-- spent thresholds; the flags are am:alert:committed:{level key without am:b:}:{bp},
+-- derived here rather than passed in KEYS (single Redis node only, like sweep.lua).
 --
 -- Returns {1} on success, {0, i, spent, reserved, limit} for the first level i that
 -- can't fit the estimate (nothing written), or {-1} if the reservation id already exists.
@@ -28,7 +37,8 @@ local resv_id = ARGV[1]
 local estimate_s = ARGV[2]
 local estimate = tonumber(estimate_s)
 local ttl_ms = tonumber(ARGV[3])
-local n = #KEYS - 2
+local n = #KEYS - 3
+local stream = KEYS[n + 3]
 
 if redis.call('EXISTS', resv_key) == 1 then
   return {-1}
@@ -40,6 +50,7 @@ local function level_args(i)
 end
 
 -- Pass 1: check every level. Nothing is written unless all of them fit.
+local committed = {}
 for i = 1, n do
   local key = KEYS[i + 2]
   local limit_s, _, fixed = level_args(i)
@@ -53,6 +64,7 @@ for i = 1, n do
   if spent + reserved + estimate > limit then
     return {0, i, spent, reserved, limit}
   end
+  committed[i] = spent + reserved + estimate
 end
 
 -- Pass 2: reserve at every level.
@@ -75,4 +87,22 @@ local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 redis.call('HSET', resv_key, 'amount', estimate_s, 'keys', table.concat(keys, '\n'),
   'run', ARGV[4 + 3 * n] or '', 'agent', ARGV[5 + 3 * n] or '', 'team', ARGV[6 + 3 * n] or '')
 redis.call('ZADD', index_key, string.format('%.0f', now_ms + ttl_ms), resv_id)
+
+local bps = {}
+for j = 8 + 3 * n, #ARGV do
+  bps[#bps + 1] = ARGV[j]
+end
+if #bps > 0 then
+  for i = 1, n do
+    local key = KEYS[i + 2]
+    local tkeys = {key, stream}
+    for j = 1, #bps do
+      tkeys[2 + j] = 'am:alert:committed:' .. key:sub(6) .. ':' .. bps[j]
+    end
+    local _, expire_at = level_args(i)
+    thresholds(tkeys, {'threshold_committed', key:match('^am:b:(%a+):') or '?',
+      string.format('%.0f', committed[i]), expire_at, ARGV[7 + 3 * n],
+      ARGV[4 + 3 * n], ARGV[5 + 3 * n], ARGV[6 + 3 * n], unpack(bps)})
+  end
+end
 return {1}

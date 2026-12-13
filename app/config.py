@@ -97,6 +97,9 @@ class ModelPrice(_Model):
 
     input_per_mtok: MicroUSD = Field(alias="input")
     output_per_mtok: MicroUSD = Field(alias="output")
+    # Price of prompt tokens the provider served from its prompt cache (usage
+    # prompt_tokens_details.cached_tokens). None: they're charged the full input price.
+    cached_input_per_mtok: MicroUSD | None = Field(default=None, alias="cached_input")
     # How the model counts image input tokens. None: the flat ``image_part_tokens``.
     image: TileImageCost | PatchImageCost | None = None
 
@@ -220,6 +223,10 @@ class AlertsConfig(_Model):
     thresholds_bps: list[Bps] = Field(
         default_factory=lambda: [5_000, 7_500, 9_000], alias="thresholds"
     )
+    # Early warning: thresholds on spent + reserved (money spent plus money held by calls
+    # in progress), checked when a call reserves. Each fires threshold_committed once per
+    # level. Empty: off.
+    committed_bps: list[Bps] = Field(default_factory=list, alias="committed_thresholds")
     webhook_url: str | None = None
     # A failed webhook post stays pending and is retried once idle this long (XAUTOCLAIM).
     retry_idle_seconds: float = Field(default=30.0, gt=0)
@@ -228,7 +235,7 @@ class AlertsConfig(_Model):
     # am:alerts:dead and acked instead of being retried again.
     max_attempts: int = Field(default=10, ge=1)
 
-    @field_validator("thresholds_bps")
+    @field_validator("thresholds_bps", "committed_bps")
     @classmethod
     def _check_thresholds(cls, v: list[int]) -> list[int]:
         if v != sorted(set(v)):

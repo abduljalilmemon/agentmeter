@@ -48,6 +48,7 @@ async def run_report(client: redis.Redis, run_id: str) -> dict[str, Any] | None:
         return None
 
     prompt, completion = _int(stats, "prompt_tokens"), _int(stats, "completion_tokens")
+    cached = _int(stats, "cached_tokens")
     cost, estimate = _int(stats, "cost_micro"), _int(stats, "estimate_micro")
     limit = int(budget["limit"]) if "limit" in budget else None
     spent, reserved = _int(budget, "spent"), _int(budget, "reserved")
@@ -68,7 +69,12 @@ async def run_report(client: redis.Redis, run_id: str) -> dict[str, Any] | None:
         "team": stats.get("team"),
         "calls": _int(stats, "calls"),
         "steps": int(steps or 0),
-        "tokens": {"prompt": prompt, "completion": completion, "total": prompt + completion},
+        "tokens": {
+            "prompt": prompt,
+            "completion": completion,
+            "total": prompt + completion,
+            "cached": cached,  # of the prompt tokens, served from the provider's cache
+        },
         "cost_usd": _usd(cost),
         "cost_micro": cost,
         "estimate_usd": _usd(estimate),

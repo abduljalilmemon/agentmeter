@@ -60,7 +60,7 @@ async def test_the_run_report_counts_a_swept_call_once(budget, redis_db) -> None
     )
     report = await run_report(budget._redis, "r1")
     assert (report["calls"], report["cost_micro"], report["estimate_micro"]) == (1, 14, 300)
-    assert report["tokens"] == {"prompt": 10, "completion": 20, "total": 30}
+    assert report["tokens"] == {"prompt": 10, "completion": 20, "total": 30, "cached": 0}
     assert report["spent_micro"] == report["cost_micro"] == 14
     # call_settled events add up to spent, as they do for every other call.
     assert sum(int(e["cost_micro"]) for e in events(redis_db, "call_settled")) == 14

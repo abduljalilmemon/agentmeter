@@ -3,6 +3,7 @@
 Env vars (read per request, so tests can change them):
   MOCK_PROMPT_TOKENS      default 10
   MOCK_COMPLETION_TOKENS  default 20
+  MOCK_CACHED_TOKENS      default 0; if > 0, usage.prompt_tokens_details.cached_tokens
   MOCK_CONTENT            default "Hello from mock_upstream."
   MOCK_FORCE_STATUS       if set (e.g. 400), return an OpenAI-style error with that status
   MOCK_STREAM_CUT         if "1", a streamed response drops the connection after the
@@ -44,14 +45,18 @@ def _env_int(name: str, default: int) -> int:
     return value
 
 
-def _usage() -> dict[str, int]:
+def _usage() -> dict[str, Any]:
     prompt = _env_int("MOCK_PROMPT_TOKENS", 10)
     completion = _env_int("MOCK_COMPLETION_TOKENS", 20)
-    return {
+    usage: dict[str, Any] = {
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "total_tokens": prompt + completion,
     }
+    cached = _env_int("MOCK_CACHED_TOKENS", 0)
+    if cached:
+        usage["prompt_tokens_details"] = {"cached_tokens": cached}
+    return usage
 
 
 def _content() -> str:

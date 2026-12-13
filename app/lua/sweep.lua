@@ -104,8 +104,8 @@ for _, id in ipairs(ids) do
           if expire_at <= 0 then  -- level keys always carry a TTL; just in case
             expire_at = math.floor(now_ms / 1000) + 86400
           end
-          thresholds(tkeys, {name, string.format('%.0f', spent), expire_at, maxlen,
-            who.run, who.agent, who.team, unpack(bps)})
+          thresholds(tkeys, {'threshold_crossed', name, string.format('%.0f', spent),
+            expire_at, maxlen, who.run, who.agent, who.team, unpack(bps)})
         end
       end
     end

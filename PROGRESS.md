@@ -165,6 +165,11 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - **CI annotations:** pytest runs with `-rsfE` and `.github/scripts/pytest_annotations.py` turns each `FAILED`/`ERROR` line into an `::error` annotation, which the public API shows without a login (the job log needs one: the last failure had to be pasted from the browser).
   - Tests: `tests/test_sweep_charge.py` (7), new and updated sweep tests in `test_reservations.py`, `test_events.py`, and `tests/test_ci_annotations.py` (3, one running real pytest).
   - No new dependencies.
+- Cache-read pricing and an early warning (2026-12-13).
+  - **Cached prompt tokens:** `pricing.<model>.cached_input` (USD per 1M) prices the prompt tokens a response reports in `usage.prompt_tokens_details.cached_tokens`; without it they cost the full input price, as before. The count is ignored (charged in full) unless it is an integer between 0 and `prompt_tokens`. Streams use it from the final usage chunk. `call_settled` carries `cached_tokens` when nonzero, the run stats and report count `tokens.cached`, and the mock upstream reports them with `MOCK_CACHED_TOKENS`. Reservations still estimate at the full input price.
+  - **Early warning** (`alerts.committed_thresholds`, default empty = off): `reserve.lua` checks `spent + reserved` after the new reservation at every level and writes `threshold_committed` once per (level, threshold), through the same `thresholds.lua` (now taking the event type as `ARGV[1]`). Its flags are `am:alert:committed:...`, built in the script like the sweep's. The worker posts it (`:hourglass:` text).
+  - Tests: `tests/test_cached_pricing.py` (17) and `tests/test_committed_alerts.py` (8, including 40 concurrent reservations firing each threshold once).
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
@@ -330,11 +335,11 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 - **Breaker auto-close:** resolved on 2026-12-07: `loop.cooldown_seconds` gives loop breakers a half-open probe. Never for `step_cap`. Off by default.
 - **Poison alerts:** resolved in the M4 follow-ups (`alerts.max_attempts`, `am:alerts:dead`). Nothing replays the dead-letter stream yet.
 - **Duplicate posts:** delivery is at least once. A worker killed between the webhook's 2xx and the XACK posts that alert again. Slack has no idempotency key; the text now carries the stream id so duplicates are recognizable.
-- **Alerts on reserved money:** thresholds use `spent` only (per spec). A run with large in-flight reservations can be close to its limit without any alert until they settle. Should there be an optional `spent + reserved` early warning?
+- **Alerts on reserved money:** resolved on 2026-12-13 with the optional `alerts.committed_thresholds`. The spent thresholds are unchanged (per spec).
 - **Admin auth:** a single static bearer token, plus an optional `metrics_token` for `/metrics` (2026-12-07). Still open: per-operator tokens, token rotation (two tokens accepted at once), and an audit trail (the reset is only logged at WARNING).
 - **Period boundaries:** day and month key names still come from each replica's clock (NTP assumed). Moving them to Redis `TIME` would mean computing the key names inside the script, which breaks the declared-`KEYS` contract further. Worth it?
 - **Failed settle loses the cost:** resolved on 2026-12-06 with an in-memory retry queue, and on 2026-12-12 with the on-disk `settle_journal`. A call in flight when the process is killed is charged its estimate by the sweeper (2026-12-13).
-- **Cached prompt tokens:** settlement prices all `prompt_tokens` at the full input price. Cached-token discounts are ignored, so the cost is over-counted, which is safe. Is that OK for v1?
+- **Cached prompt tokens:** resolved on 2026-12-13 with `cached_input`. Still open: providers that bill cache writes above the input price (Anthropic) or report caching in another usage shape.
 - **Bad identity header:** should the 400 also echo a (generated) run id?
 - **Lockfile:** dependencies use lower bounds only. Should we add pins or `uv.lock` for reproducible builds?
 - **Starlette deprecation warning:** `starlette.testclient` with `httpx` is deprecated in favour of `httpx2`. It's harmless for now but needs watching.

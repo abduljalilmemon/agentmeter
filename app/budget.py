@@ -179,7 +179,7 @@ class BudgetClient:
         self._redis = client
         self._settings = settings
         self._ttl_ms = settings.reservation_ttl_seconds * 1000
-        self._reserve = self._script(client, "reserve")
+        self._reserve = client.register_script(compose("reserve", "thresholds"))
         self._settle = client.register_script(compose("settle", "thresholds"))
         self._extend = self._script(client, "extend")
         self._sweep = client.register_script(compose("sweep", "thresholds"))
@@ -237,7 +237,8 @@ class BudgetClient:
         for level in levels:
             args += [level.limit, level.expire_at, "1" if level.fixed_limit else "0"]
         args += [identity.run_id, identity.agent or "", identity.team or ""]
-        keys = [RESERVATIONS_KEY, reservation.key, *(lv.key for lv in levels)]
+        args += [self._settings.events.stream_maxlen, *self._settings.alerts.committed_bps]
+        keys = [RESERVATIONS_KEY, reservation.key, *(lv.key for lv in levels), STREAM_KEY]
         return reservation, keys, args
 
     @staticmethod

@@ -44,7 +44,9 @@ class CallScripts:
     def __init__(self, client: redis.Redis, budget: BudgetClient, breaker: BreakerClient) -> None:
         self._budget = budget
         self._breaker = breaker
-        self._admit = client.register_script(compose("admit", "agenttrip", "gate", "reserve"))
+        self._admit = client.register_script(
+            compose("admit", "agenttrip", "thresholds", "gate", "reserve")
+        )
         self._finish = client.register_script(
             compose("finish", "agenttrip", "thresholds", "settle", "toolcall", "probe")
         )

@@ -82,8 +82,8 @@ for i = 1, n do
   for j = 1, m do
     tkeys[2 + j] = KEYS[3 + n + (i - 1) * m + j]
   end
-  thresholds(tkeys, {name, int_s(spent), expire_at, maxlen, run_id, agent, team,
-    unpack(bps)})
+  thresholds(tkeys, {'threshold_crossed', name, int_s(spent), expire_at, maxlen, run_id,
+    agent, team, unpack(bps)})
 end
 
 redis.call('ZREM', index_key, resv_id)
@@ -100,7 +100,7 @@ end
 redis.call('HINCRBY', stats_key, 'cost_micro', delta_s)
 for k = base + 3, #ARGV - 1, 2 do
   local field = ARGV[k]
-  if field == 'prompt_tokens' or field == 'completion_tokens'
+  if field == 'prompt_tokens' or field == 'completion_tokens' or field == 'cached_tokens'
       or (field == 'estimate_micro' and not swept) then
     redis.call('HINCRBY', stats_key, field, ARGV[k + 1])
   end

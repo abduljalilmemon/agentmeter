@@ -6,7 +6,7 @@ default_max_tokens: 1024
 max_completion_tokens_models: [o1, o3, o4-mini, gpt-5]  # reasoning models reject max_tokens
 pricing:            # USD per 1M tokens
   gpt-4o-mini: {input: 0.15, output: 0.60, image: {base: 2833, tile: 5667}}  # image tokens
-  gemini-2.5-flash: {input: 0.30, output: 2.50}
+  gemini-2.5-flash: {input: 0.30, output: 2.50}  # cached_input: price of cache reads
 budgets:
   default_run_usd: 0.50
   agents:
@@ -31,6 +31,7 @@ loop:
 log_level: INFO     # DEBUG adds one "settled" line per call; or AGENTMETER_LOG_LEVEL
 alerts:
   thresholds: [0.5, 0.75, 0.9]   # of each budget level's limit, measured on spent
+  committed_thresholds: []       # early warning on spent + calls in progress, e.g. [0.9]
   webhook_url: ${ALERT_WEBHOOK}  # Slack-compatible; unset: the worker only logs alerts
   retry_idle_seconds: 30         # a failed post is retried after being pending this long
 events:

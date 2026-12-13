@@ -4,7 +4,8 @@ Run with ``python -m worker.alerts``. It reads ``am:events`` in the consumer gro
 ``am:alerts`` (created with MKSTREAM from the stream's start if missing, so alerts emitted
 before the worker first ran are still delivered):
 
-- ``threshold_crossed`` and ``breaker_open`` are POSTed as ``{"text": ...}`` to
+- ``threshold_crossed``, ``threshold_committed`` and ``breaker_open`` are POSTed as
+  ``{"text": ...}`` to
   ``alerts.webhook_url``. The entry is XACKed only after a 2xx. Otherwise it stays
   pending and is retried, by this or any other worker, once it has been idle for
   ``alerts.retry_idle_seconds`` (XAUTOCLAIM). Delivery is at least once.

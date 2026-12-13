@@ -66,6 +66,7 @@ def test_report_matches_the_sum_of_call_settled_events(
         "prompt": total("prompt_tokens"),
         "completion": total("completion_tokens"),
         "total": total("prompt_tokens") + total("completion_tokens"),
+        "cached": 0,
     }
     assert report["tokens"]["prompt"] == sum(p for _, p, _ in plan)
     assert report["cost_micro"] == total("cost_micro")

@@ -45,8 +45,8 @@ class CallContext:
     def estimate_micro(self) -> int:
         return self.estimate.micro
 
-    def cost(self, input_tokens: int, output_tokens: int) -> int:
-        return self.prices.cost_micro(self.model, input_tokens, output_tokens)
+    def cost(self, input_tokens: int, output_tokens: int, cached_tokens: int = 0) -> int:
+        return self.prices.cost_micro(self.model, input_tokens, output_tokens, cached_tokens)
 
     @property
     def worst_case_tokens(self) -> tuple[int, int]:
@@ -64,9 +64,26 @@ class CallContext:
             return None
         return prompt, completion
 
+    @staticmethod
+    def cached_tokens(usage: dict[str, Any] | None) -> int:
+        """Prompt tokens served from the provider's cache (OpenAI:
+        ``usage.prompt_tokens_details.cached_tokens``), or 0. A value that isn't a count
+        within prompt_tokens is ignored, so the call is never under-charged."""
+        details = usage.get("prompt_tokens_details") if usage else None
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        prompt = usage.get("prompt_tokens") if usage else None
+        if (
+            not isinstance(cached, int)
+            or isinstance(cached, bool)
+            or not isinstance(prompt, int)
+            or not 0 <= cached <= prompt
+        ):
+            return 0
+        return cached
+
     def actual_micro(self, usage: dict[str, Any] | None) -> int | None:
         tokens = self.usage_tokens(usage)
-        return None if tokens is None else self.cost(*tokens)
+        return None if tokens is None else self.cost(*tokens, self.cached_tokens(usage))
 
     def stream_tokens(self, result: proxy.StreamResult) -> tuple[int, int]:
         """The (prompt, completion) tokens that stream_cost billed."""
@@ -246,9 +263,11 @@ class _Settlement:
         tokens: tuple[int, int],
         tool_call: ToolCallCheck | None = None,
         completed: bool = False,
+        cached: int = 0,
         **extra: Any,
     ) -> None:
-        """``tokens`` = the (prompt, completion) tokens ``actual`` was priced from.
+        """``tokens`` = the (prompt, completion) tokens ``actual`` was priced from, of
+        which ``cached`` prompt tokens were priced as cache reads.
 
         With ``tool_call``, the response-side loop check runs in the same script as the
         settle (finish.lua): one Redis round trip for both. ``completed``: the upstream
@@ -264,6 +283,8 @@ class _Settlement:
             "estimate_micro": self._ctx.estimate_micro,
             "how": how,
         }
+        if cached:
+            details["cached_tokens"] = cached
         with anyio.CancelScope(shield=True):
             outcome: SettleResult | None = None
             finished: Finished | None = None
@@ -404,7 +425,8 @@ async def _settle_forwarded(
     match forwarded.outcome:
         case proxy.Outcome.OK:
             body = _json_body(forwarded.response)
-            tokens = ctx.usage_tokens(_usage_from(body))
+            usage = _usage_from(body)
+            tokens = ctx.usage_tokens(usage)
             check = None
             if check_tool_calls:
                 check = tool_call_check(ctx.identity, first_tool_call(body), mask)
@@ -419,8 +441,15 @@ async def _settle_forwarded(
                     status=status,
                 )
             else:
+                cached = ctx.cached_tokens(usage)
                 await settle(
-                    ctx.cost(*tokens), "usage", tokens, check, completed=True, status=status
+                    ctx.cost(*tokens, cached),
+                    "usage",
+                    tokens,
+                    check,
+                    completed=True,
+                    cached=cached,
+                    status=status,
                 )
         case proxy.Outcome.UPSTREAM_ERROR | proxy.Outcome.UNREACHABLE:
             await settle(0, forwarded.outcome.value, (0, 0), status=status)
@@ -561,6 +590,7 @@ async def handle_chat(request: Request, identity: Identity, observer: StreamHook
                 tokens,
                 check,
                 completed=not result.cut,
+                cached=ctx.cached_tokens(result.usage) if how == "usage" else 0,
                 done=result.done,
                 error=result.error,
             )

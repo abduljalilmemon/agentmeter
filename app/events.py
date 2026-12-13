@@ -19,6 +19,11 @@ exists exactly when the state change it describes happened:
                                     fields: level, agent, team, run (the last run stopped),
                                     reason (runs_stopped), runs, open_ms
     breaker_closed     probe.lua    a half-open probe closed a run's breaker
+    threshold_committed reserve.lua  early warning: a level's spent + reserved reached an
+                                    alerts.committed_thresholds value; once per (level
+                                    key, threshold), flag am:alert:committed:...
+                                    fields: level, key, threshold_bp, committed, limit,
+                                    run, agent, team
 
 Every field is a string; money is integer micro-USD, thresholds integer basis points.
 Each XADD uses ``MAXLEN ~ events.stream_maxlen``.
@@ -39,8 +44,9 @@ DEAD_LETTER_KEY = "am:alerts:dead"
 
 CALL_SETTLED = "call_settled"
 THRESHOLD_CROSSED = "threshold_crossed"
+THRESHOLD_COMMITTED = "threshold_committed"
 BREAKER_OPEN = "breaker_open"
-ALERT_TYPES = frozenset({THRESHOLD_CROSSED, BREAKER_OPEN})
+ALERT_TYPES = frozenset({THRESHOLD_CROSSED, THRESHOLD_COMMITTED, BREAKER_OPEN})
 
 BPS = 10_000
 _BUDGET_PREFIX = "am:b:"
@@ -118,6 +124,15 @@ def _alert_text(fields: Mapping[str, str]) -> str:
             f":warning: AgentMeter: {fields.get('level', '?')} budget `{key}` crossed "
             f"{format_bp(_int(fields, 'threshold_bp'))}: spent {format_usd(spent)} of "
             f"{format_usd(limit)} (last call: {_who(fields)})"
+        )
+    if kind == THRESHOLD_COMMITTED:
+        committed, limit = _int(fields, "committed"), _int(fields, "limit")
+        key = fields.get("key", "").removeprefix(_BUDGET_PREFIX)
+        return (
+            f":hourglass: AgentMeter: {fields.get('level', '?')} budget `{key}` is "
+            f"{format_bp(_int(fields, 'threshold_bp'))} committed: spent plus calls in "
+            f"progress {format_usd(committed)} of {format_usd(limit)} (last call: "
+            f"{_who(fields)})"
         )
     if kind == BREAKER_OPEN and fields.get("level") == "agent":
         agent = fields.get("agent", "?")

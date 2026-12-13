@@ -43,12 +43,25 @@ class PriceTable:
                 return self._prices[prefix]
         raise UnknownModel(model)
 
-    def cost_micro(self, model: str, input_tokens: int, output_tokens: int) -> int:
-        """Cost in micro-USD, rounded up (one ceiling over the exact total)."""
-        if input_tokens < 0 or output_tokens < 0:
+    def cost_micro(
+        self, model: str, input_tokens: int, output_tokens: int, cached_tokens: int = 0
+    ) -> int:
+        """Cost in micro-USD, rounded up (one ceiling over the exact total).
+
+        ``cached_tokens`` of the ``input_tokens`` were served from the provider's prompt
+        cache: they're priced at the model's ``cached_input`` price, if it has one.
+        """
+        if input_tokens < 0 or output_tokens < 0 or cached_tokens < 0:
             raise ValueError("token counts must be >= 0")
+        if cached_tokens > input_tokens:
+            raise ValueError("cached tokens are part of the input tokens")
         price = self.lookup(model)
+        cached_price = price.cached_input_per_mtok
+        if cached_price is None:
+            cached_price = price.input_per_mtok
         exact_numerator = (
-            input_tokens * price.input_per_mtok + output_tokens * price.output_per_mtok
+            (input_tokens - cached_tokens) * price.input_per_mtok
+            + cached_tokens * cached_price
+            + output_tokens * price.output_per_mtok
         )
         return _ceil_div(exact_numerator, TOKENS_PER_PRICE_UNIT)
