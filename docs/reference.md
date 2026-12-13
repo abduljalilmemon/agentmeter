@@ -65,7 +65,7 @@ The threshold can be set per agent (`loop.agents.<name>.agent_breaker_runs`, whe
    - **Cut stream:** settles the estimated input plus a tiktoken count of the streamed output.
    - **Client disconnects mid-stream before usage arrives:** settles the full estimate, because the upstream may have kept generating tokens the proxy never saw.
    - **The settle itself fails** (Redis unreachable): it is retried in the background, with backoff, for up to half of `reservation_ttl_seconds` (see [Known limitations](#known-limitations)).
-5. **Reclaim:** a sweeper on every replica releases reservations whose calls never settled (a crash, a killed replica). A live stream sends a heartbeat that keeps its reservation from being swept, however long it runs.
+5. **Reclaim:** a sweeper on every replica reclaims reservations whose calls never settled (a crash, a killed replica, or Redis unreachable for longer than `reservation_ttl_seconds`). The upstream may well have billed such a call, so by default (`sweep_charges_estimate`) its estimate is charged: `spent` goes up by the estimate at every level, its alert thresholds are checked, the run report counts the call, and a `call_settled` event with `how: estimate:swept` records it. If the call's real settle still arrives later (a retried settle, or a stream that outlived its reservation), it corrects `spent` from the estimate to the actual cost, so the call is counted once. A live stream sends a heartbeat that keeps its reservation from being swept, however long it runs.
 
 Money is stored as integer micro-USD everywhere, and costs round up, never down.
 
@@ -131,7 +131,7 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 
 | `type` | Written by | Fields |
 |---|---|---|
-| `call_settled` | `settle.lua`, once per call | `run`, `agent`, `team`, `model`, `prompt_tokens`, `completion_tokens`, `cost_micro`, `estimate_micro`, `how` (`usage`, `tiktoken`, `estimate:*`, ...), `reservation`, `reservation_state` (`released` or `gone`) |
+| `call_settled` | `settle.lua`, once per call | `run`, `agent`, `team`, `model`, `prompt_tokens`, `completion_tokens`, `cost_micro`, `estimate_micro`, `how` (`usage`, `tiktoken`, `estimate:*`, ...), `reservation`, `reservation_state` (`released`, `gone`, or `swept`). `cost_micro` is what the event added to `spent`, so the events of a run add up to its `spent`: a sweep's event has the estimate (`how: estimate:swept`), and a settle after it has the correction (actual − estimate, negative when the call cost less) with `actual_micro` and `swept_micro`. |
 | `threshold_crossed` | `settle.lua` | `level` (`run`, `agent`, `team`), `key`, `threshold_bp`, `spent`, `limit`, and the `run`, `agent`, `team` of the call that crossed it |
 | `breaker_open` | `gate.lua`, `toolcall.lua`, `probe.lua` | `run`, `agent`, `team`, `reason`, `source`, `spent`, and `steps` (request repeats or step cap: the run's step count) or `count` and `cycle` (response side: repetitions of a tool-call cycle). `probe: 1` when a half-open probe reopened it. |
 | `breaker_closed` | `probe.lua` | `run`, `agent`, `team`, `how` (`probe`), `spent`: a half-open probe closed the breaker. Not posted as an alert. |
@@ -300,6 +300,7 @@ events:
 | `run_ttl_seconds` | `604800` (7 days) | A run's budget is forgotten this long after its last call. |
 | `reservation_ttl_seconds` | `3600` | The sweeper releases an unsettled reservation this long after its last reserve or heartbeat. It must exceed `upstream_timeout_seconds`. |
 | `reservation_heartbeat_seconds` | `60` | How often a live stream extends its reservation. It must be less than `reservation_ttl_seconds`. |
+| `sweep_charges_estimate` | `true` | Charge the estimate of a reservation that expired without a settle (the call may have been billed). A settle that arrives later corrects it to the actual cost. `false`: only release it. |
 | `sweep_interval_seconds` | `30` | How often each replica sweeps expired reservations (up to 100 per batch). |
 | `loop.repeat_threshold` | `3` | The same request fingerprint this many times in a run opens the breaker (`loop`). At least 2. |
 | `loop.step_cap` | `50` | Calls allowed per run; call `step_cap + 1` opens the breaker (`step_cap`). |
@@ -359,7 +360,7 @@ Budget state in Redis (all values integer micro-USD):
 | `am:b:run:{run_id}` | `limit`, `spent`, `reserved`; expires `run_ttl_seconds` after the last call |
 | `am:b:agent:{agent}:{YYYYMMDD}` | the same fields, per UTC day |
 | `am:b:team:{team}:{YYYYMM}` | the same fields, per UTC month |
-| `am:r:{id}` | one in-flight reservation: `amount` and its level keys (a short-lived `settled` tombstone after settle) |
+| `am:r:{id}` | one in-flight reservation: `amount`, its level keys, and `run`, `agent`, `team`. After a settle, a `settled` tombstone for `reservation_ttl_seconds`; after a charging sweep, a `swept` tombstone (the estimate, and the level keys it was charged at) for `run_ttl_seconds` |
 | `am:resv` | sorted set of in-flight reservation ids, scored by expiry in Unix ms from Redis `TIME` |
 | `am:brk:{run_id}` | the run's breaker; present means OPEN: `reason`, `source`, `steps`, `opened_ms`, and while a half-open probe is out, `probe_ms` (when it went) and `probe_id` (its reservation id) |
 | `am:steps:{run_id}` | the run's step count |
@@ -385,7 +386,7 @@ The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, 
 - **Clocks:** reservation expiry uses the Redis clock (`TIME` inside the scripts), so replicas never disagree about it. Day and month budget keys are named from each replica's own clock, so replicas should be NTP-synced. With skew, a call made near midnight UTC can land in a different day's key depending on which replica serves it.
 - **A failed settle is retried, but only for a while:** if Redis is unreachable when a call settles, the settle is retried in the background with backoff (logged at WARNING when it's queued). Retries stop after half of `reservation_ttl_seconds` from the first failure, counted on the wall clock across restarts, because a later retry could count the cost twice. With `settle_journal` set, pending settles are also written to local disk (fsynced before the call returns), kept there at shutdown and replayed at the next start; the compose file sets it, on a volume. Without it, a process that stops loses them. The cost is lost when Redis stays unreachable for the whole window, the retry queue is full (10,000), the journal can't be written and the process stops, or (without a journal) the process stops. Then it's logged at ERROR (`settle failed: cost NOT recorded`, with the run id, reservation id and amount) and counted in `am_settle_failures_total`, so it can be reconciled by hand. A failed settle's tool call isn't checked for a loop, because that check isn't safe to repeat.
 - **A journal belongs to one replica:** two processes must not share a `settle_journal` path. A replica that never comes back leaves its file; start a proxy on it within the retry window to replay it.
-- **A crash mid-call still loses that call's cost:** the journal only holds settles that were attempted. A call in flight when the process is killed is never settled; its reservation is released by the sweeper without adding any cost.
+- **A crash mid-call is charged its estimate, not its real cost:** a call in flight when the process is killed never settles, so the sweeper charges its worst-case estimate, which can be well above the bill. With `sweep_charges_estimate: false` it costs nothing instead, as before. The spend metric is a counter, so when a late settle corrects a swept call downwards, `am_spend_usd_total` keeps the estimate (Redis's `spent` and the run report have the corrected cost).
 - **A stream whose reservation is reclaimed is ended:** if a stream's heartbeat finds its reservation gone (Redis unreachable from that replica for longer than `reservation_ttl_seconds`), the stream ends with an `agentmeter_reservation_lost` error event at the next upstream chunk and settles from what was relayed.
 - **Reclaiming takes time:** a crashed call's reservation is held until `reservation_ttl_seconds` has passed and the next sweep runs. That blocks budget for up to an hour by default; it never allows overspend.
 - **Reasoning models must be listed:** AgentMeter injects `max_completion_tokens` only for models in `max_completion_tokens_models`. A new reasoning model that isn't listed gets `max_tokens` and the provider rejects the call. Add it to the list, or set `max_completion_tokens` in the request yourself. A limit the client sets is never renamed.

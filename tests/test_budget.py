@@ -60,6 +60,7 @@ async def test_reserve_writes_every_level(budget: BudgetClient, redis_db: redis.
     stored = redis_db.hgetall(resv.key)
     assert stored["amount"] == "100"
     assert stored["keys"].split("\n") == [lv.key for lv in resv.levels]
+    assert (stored["run"], stored["agent"], stored["team"]) == ("r1", "bot", "core")
     # Expiry lives in the index (Redis clock, ms), not as a TTL on the hash.
     assert redis_db.ttl(resv.key) == -1
     score = redis_db.zscore(RESERVATIONS_KEY, resv.id)

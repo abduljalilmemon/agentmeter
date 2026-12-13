@@ -46,7 +46,7 @@ class CallScripts:
         self._breaker = breaker
         self._admit = client.register_script(compose("admit", "agenttrip", "gate", "reserve"))
         self._finish = client.register_script(
-            compose("finish", "agenttrip", "settle", "toolcall", "probe")
+            compose("finish", "agenttrip", "thresholds", "settle", "toolcall", "probe")
         )
 
     async def admit(

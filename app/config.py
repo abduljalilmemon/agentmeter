@@ -289,6 +289,11 @@ class Settings(BaseSettings):
     # A file on local disk that keeps failed settles across a restart (app/settle_journal.py).
     # Unset: they're retried from memory only. One file per replica, never shared.
     settle_journal: str | None = None
+    # A reservation that expires without a settle (the process died mid-call, or Redis was
+    # unreachable for longer than reservation_ttl_seconds) is charged its estimate: the
+    # upstream may have billed it. A settle that arrives later corrects it to the actual
+    # cost. False: it's only released, and costs nothing unless a settle comes.
+    sweep_charges_estimate: bool = True
     # How often each replica sweeps expired reservations.
     sweep_interval_seconds: float = Field(default=30.0, gt=0)
 

@@ -19,15 +19,14 @@
 --
 -- Returns
 --   1  reservation found: reserved -= amount and spent += actual at each level
---   0  reservation gone (swept): spent += actual only; the sweep already released it
+--   0  reservation gone (no trace of it): spent += actual only
 --   2  already settled: nothing changes, no events
+--   3  swept: a sweep found it expired and charged its estimate (sweep.lua left a
+--      `swept` tombstone); spent += actual - estimate, so the call ends up costing its
+--      actual cost once. Not counted as a second call in the run report.
 --
--- Thresholds are measured on `spent` (not spent + reserved), after this settle's spend:
--- level i crosses threshold bp when spent * 10000 >= limit * bp. It is evaluated exactly
--- with integers only: with limit = q * 10000 + r, that is spent >= q * bp + ceil(r * bp
--- / 10000), and no intermediate value exceeds the limit (so stays below 2^53). A crossing
--- is emitted only if SET NX of its flag succeeds, so each (level key, threshold) fires
--- once, however many replicas settle at the same time.
+-- Not loaded on its own: app/lua_source.py puts thresholds.lua in front of it, which
+-- checks each level's alert thresholds after its spent went up.
 
 local index_key, resv_key, stream = KEYS[1], KEYS[2], KEYS[3]
 local resv_id = ARGV[1]
@@ -39,8 +38,12 @@ local m = tonumber(ARGV[6])
 local base = 7 + m + 2 * n
 local run_id, agent, team = ARGV[base], ARGV[base + 1], ARGV[base + 2]
 
-local stored = redis.call('HMGET', resv_key, 'amount', 'settled')
-local amount, settled = stored[1], stored[2]
+local stored = redis.call('HMGET', resv_key, 'amount', 'settled', 'swept', 'charged')
+local amount, settled, swept = stored[1], stored[2], stored[3]
+local charged = {}  -- the level keys the sweep charged (a level key that had expired
+for key in string.gmatch(stored[4] or '', '[^\n]+') do  -- by then wasn't)
+  charged[key] = true
+end
 if settled then
   return 2
 end
@@ -49,12 +52,14 @@ local function int_s(x)
   return string.format('%.0f', x)
 end
 
--- Smallest integer spent with spent * 10000 >= limit * bp.
-local function needed(limit, bp)
-  local q = math.floor(limit / 10000)
-  local r = limit - q * 10000
-  if r < 0 then q = q - 1; r = r + 10000 elseif r >= 10000 then q = q + 1; r = r - 10000 end
-  return q * bp + math.floor((r * bp + 9999) / 10000)
+-- What this settle adds to spent: the actual cost, less what a sweep already charged.
+local delta_s = actual_s
+if swept then
+  delta_s = int_s(tonumber(actual_s) - tonumber(swept))
+end
+local bps = {}
+for j = 1, m do
+  bps[j] = ARGV[6 + j]
 end
 
 for i = 1, n do
@@ -69,30 +74,16 @@ for i = 1, n do
       redis.call('HSET', key, 'reserved', 0)
     end
   end
-  local spent = redis.call('HINCRBY', key, 'spent', actual_s)
+  local spent = redis.call('HINCRBY', key, 'spent', charged[key] and delta_s or actual_s)
   if redis.call('TTL', key) == -1 then
     redis.call('EXPIREAT', key, expire_at)
   end
-
-  local limit = tonumber(redis.call('HGET', key, 'limit') or '0')
-  if limit > 0 then
-    for j = 1, m do
-      local bp = tonumber(ARGV[6 + j])
-      if spent < needed(limit, bp) then
-        break  -- thresholds are increasing
-      end
-      local flag = KEYS[3 + n + (i - 1) * m + j]
-      if redis.call('SET', flag, '1', 'NX', 'EXAT', expire_at) then
-        redis.call('XADD', stream, 'MAXLEN', '~', maxlen, '*',
-          'type', 'threshold_crossed', 'level', name, 'key', key,
-          'threshold_bp', ARGV[6 + j], 'spent', int_s(spent), 'limit', int_s(limit),
-          'run', run_id, 'agent', agent, 'team', team)
-      else
-        -- Already fired: keep the flag alive as long as its (sliding) budget key.
-        redis.call('EXPIREAT', flag, expire_at, 'GT')
-      end
-    end
+  local tkeys = {key, stream}
+  for j = 1, m do
+    tkeys[2 + j] = KEYS[3 + n + (i - 1) * m + j]
   end
+  thresholds(tkeys, {name, int_s(spent), expire_at, maxlen, run_id, agent, team,
+    unpack(bps)})
 end
 
 redis.call('ZREM', index_key, resv_id)
@@ -103,11 +94,14 @@ redis.call('PEXPIRE', resv_key, tombstone_ms)
 -- Run report (GET /runs/{id}): running totals, kept here rather than by scanning the
 -- stream. Level 1 is always the run, so its expiry is the run key's.
 local stats_key = KEYS[#KEYS]
-redis.call('HINCRBY', stats_key, 'calls', 1)
-redis.call('HINCRBY', stats_key, 'cost_micro', actual_s)
+if not swept then
+  redis.call('HINCRBY', stats_key, 'calls', 1)  -- a swept call was counted by the sweep
+end
+redis.call('HINCRBY', stats_key, 'cost_micro', delta_s)
 for k = base + 3, #ARGV - 1, 2 do
   local field = ARGV[k]
-  if field == 'prompt_tokens' or field == 'completion_tokens' or field == 'estimate_micro' then
+  if field == 'prompt_tokens' or field == 'completion_tokens'
+      or (field == 'estimate_micro' and not swept) then
     redis.call('HINCRBY', stats_key, field, ARGV[k + 1])
   end
 end
@@ -115,9 +109,19 @@ if agent ~= '' then redis.call('HSET', stats_key, 'agent', agent) end
 if team ~= '' then redis.call('HSET', stats_key, 'team', team) end
 if n >= 1 then redis.call('EXPIREAT', stats_key, ARGV[8 + m]) end
 
+-- cost_micro is what this event added to spent, so summing call_settled gives spent.
+local state = amount and 'released' or 'gone'
+if swept then
+  state = 'swept'
+end
 local event = {'type', 'call_settled', 'run', run_id, 'agent', agent, 'team', team,
-  'cost_micro', actual_s, 'reservation', resv_id,
-  'reservation_state', amount and 'released' or 'gone'}
+  'cost_micro', delta_s, 'reservation', resv_id, 'reservation_state', state}
+if swept then
+  event[#event + 1] = 'actual_micro'
+  event[#event + 1] = actual_s
+  event[#event + 1] = 'swept_micro'
+  event[#event + 1] = swept
+end
 for k = base + 3, #ARGV do
   event[#event + 1] = ARGV[k]
 end
@@ -125,5 +129,7 @@ redis.call('XADD', stream, 'MAXLEN', '~', maxlen, '*', unpack(event))
 
 if amount then
   return 1
+elseif swept then
+  return 3
 end
 return 0

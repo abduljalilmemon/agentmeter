@@ -43,14 +43,17 @@ jobs:
         shell: bash
         run: |
           status=0
-          pytest -q -rs -m "not concurrency" | tee pytest.out || status=$?
-          # Surface the summary line (passed / skipped counts) as a run annotation.
+          pytest -q -rsfE -m "not concurrency" | tee pytest.out || status=$?
+          # Surface the summary line (passed / skipped counts) as a run annotation, and
+          # each failing test's name, so both can be read without opening the log.
           echo "::notice title=pytest summary::$(tail -n 1 pytest.out)"
+          python .github/scripts/pytest_annotations.py pytest.out
           exit "$status"
       - name: Concurrency (2 replicas)
         shell: bash
         run: |
           status=0
-          pytest -v -rs -m concurrency | tee pytest-concurrency.out || status=$?
+          pytest -v -rsfE -m concurrency | tee pytest-concurrency.out || status=$?
           echo "::notice title=pytest concurrency summary::$(tail -n 1 pytest-concurrency.out)"
+          python .github/scripts/pytest_annotations.py pytest-concurrency.out
           exit "$status"

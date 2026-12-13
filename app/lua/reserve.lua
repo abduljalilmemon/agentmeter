@@ -9,6 +9,8 @@
 -- ARGV[4+3(i-1)]   level i limit, integer micro-USD
 -- ARGV[5+3(i-1)]   level i absolute expiry, unix seconds (EXPIREAT)
 -- ARGV[6+3(i-1)]   level i "1" = limit is fixed at first write (HSETNX), "0" = always HSET
+-- ARGV[4+3n..6+3n] run id, agent, team ("" when absent): kept in the reservation hash so
+--                  a sweep can attribute the call (sweep.lua)
 --
 -- Returns {1} on success, {0, i, spent, reserved, limit} for the first level i that
 -- can't fit the estimate (nothing written), or {-1} if the reservation id already exists.
@@ -70,6 +72,7 @@ end
 
 local t = redis.call('TIME')
 local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-redis.call('HSET', resv_key, 'amount', estimate_s, 'keys', table.concat(keys, '\n'))
+redis.call('HSET', resv_key, 'amount', estimate_s, 'keys', table.concat(keys, '\n'),
+  'run', ARGV[4 + 3 * n] or '', 'agent', ARGV[5 + 3 * n] or '', 'team', ARGV[6 + 3 * n] or '')
 redis.call('ZADD', index_key, string.format('%.0f', now_ms + ttl_ms), resv_id)
 return {1}

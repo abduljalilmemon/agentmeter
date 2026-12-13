@@ -20,12 +20,15 @@ Expiry (EXPIREAT, absolute):
 - agent / team keys: end of their UTC period + PERIOD_GRACE_SECONDS.
 - reservations: their score in ``am:resv`` is Redis TIME + ``reservation_ttl_seconds``.
   Long streams push it forward (extend.lua, every ``reservation_heartbeat_seconds``). The
-  sweeper (sweep.lua, app/sweeper.py) releases the amount of any reservation whose score
-  has passed. The hash itself has no TTL: only a sweep or a settle removes it.
+  sweeper (sweep.lua, app/sweeper.py) releases any reservation whose score has passed
+  and, with ``sweep_charges_estimate`` (the default), charges its estimate. The hash
+  itself has no TTL: only a sweep or a settle replaces it.
 
 Exactly once: settle.lua replaces the hash with a ``settled`` tombstone and drops the id
-from ``am:resv``; sweep.lua deletes the hash. Both are atomic, so whichever runs first
-releases the reservation and the other finds nothing to release.
+from ``am:resv``; sweep.lua replaces it with a ``swept`` tombstone (the estimate it
+charged). Both are atomic, so whichever runs first owns the release; a settle after a
+sweep corrects ``spent`` from the estimate to the actual cost, so the call is counted
+once, at its actual cost.
 
 Reserve checks ``spent + reserved + estimate <= limit`` at every level before writing
 anything (reserve.lua). Settle releases the reservation and adds the actual cost
@@ -44,19 +47,18 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import redis.asyncio as redis
 
 from app.config import Settings
 from app.events import STREAM_KEY, threshold_flag_key
 from app.identity import Identity
+from app.lua_source import compose, source
 
 PERIOD_GRACE_SECONDS = 2 * 86_400  # keep yesterday's / last month's numbers readable
 RESERVATIONS_KEY = "am:resv"
 RESERVATION_PREFIX = "am:r:"
 SWEEP_BATCH = 100
-_LUA_DIR = Path(__file__).parent / "lua"
 
 
 def run_key(run_id: str) -> str:
@@ -131,15 +133,23 @@ class SettleResult(enum.Enum):
     RELEASED = "released"  # the reservation was released and the cost added
     GONE = "gone"  # a sweep had already released it: the cost was added only
     DUPLICATE = "duplicate"  # already settled: nothing changed
+    SWEPT = "swept"  # a sweep had charged the estimate: spent corrected to the actual cost
 
 
-SETTLE_RESULTS = {1: SettleResult.RELEASED, 0: SettleResult.GONE, 2: SettleResult.DUPLICATE}
+SETTLE_RESULTS = {
+    1: SettleResult.RELEASED,
+    0: SettleResult.GONE,
+    2: SettleResult.DUPLICATE,
+    3: SettleResult.SWEPT,
+}
 
 
 @dataclass(frozen=True, slots=True)
 class SweepResult:
     released: int
     examined: int
+    # (agent, team, micro-USD) of each reservation whose estimate was charged
+    charged: tuple[tuple[str | None, str | None, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,19 +159,34 @@ class LevelState:
     reserved: int
 
 
+def spend_added(outcome: SettleResult, actual: int, reservation: Reservation) -> int:
+    """What a settle with this outcome newly counts for the spend metric (a counter, so
+    never negative). After a sweep, the sweep already counted the estimate: only a cost
+    above it is new, and an over-estimate stays counted (the counter can't go down)."""
+    if outcome is SettleResult.DUPLICATE:
+        return 0
+    if outcome is SettleResult.SWEPT:
+        return max(actual - reservation.amount, 0)
+    return actual
+
+
+def _s(value: object) -> str:
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
 class BudgetClient:
     def __init__(self, client: redis.Redis, settings: Settings) -> None:
         self._redis = client
         self._settings = settings
         self._ttl_ms = settings.reservation_ttl_seconds * 1000
         self._reserve = self._script(client, "reserve")
-        self._settle = self._script(client, "settle")
+        self._settle = client.register_script(compose("settle", "thresholds"))
         self._extend = self._script(client, "extend")
-        self._sweep = self._script(client, "sweep")
+        self._sweep = client.register_script(compose("sweep", "thresholds"))
 
     @staticmethod
     def _script(client: redis.Redis, name: str):
-        return client.register_script((_LUA_DIR / f"{name}.lua").read_text("utf-8"))
+        return client.register_script(source(name))
 
     def levels(self, identity: Identity, now: datetime | None = None) -> tuple[Level, ...]:
         now = now or datetime.now(UTC)
@@ -211,6 +236,7 @@ class BudgetClient:
         args: list[int | str] = [reservation.id, estimate, self._ttl_ms]
         for level in levels:
             args += [level.limit, level.expire_at, "1" if level.fixed_limit else "0"]
+        args += [identity.run_id, identity.agent or "", identity.team or ""]
         keys = [RESERVATIONS_KEY, reservation.key, *(lv.key for lv in levels)]
         return reservation, keys, args
 
@@ -291,11 +317,25 @@ class BudgetClient:
         return bool(int(alive))
 
     async def sweep(self, batch: int = SWEEP_BATCH) -> SweepResult:
-        """Release up to ``batch`` expired reservations (one atomic script call)."""
-        released, examined = await self._sweep(
-            keys=[RESERVATIONS_KEY], args=[batch, RESERVATION_PREFIX]
+        """Reclaim up to ``batch`` expired reservations (one atomic script call), charging
+        each one's estimate unless ``sweep_charges_estimate`` is off."""
+        reply = await self._sweep(
+            keys=[RESERVATIONS_KEY, STREAM_KEY],
+            args=[
+                batch,
+                RESERVATION_PREFIX,
+                "1" if self._settings.sweep_charges_estimate else "0",
+                self._settings.run_ttl_seconds * 1000,  # the swept tombstone's life
+                self._settings.events.stream_maxlen,
+                *self._settings.alerts.thresholds_bps,
+            ],
         )
-        return SweepResult(int(released), int(examined))
+        released, examined, *rest = reply
+        charged = tuple(
+            (_s(rest[i]) or None, _s(rest[i + 1]) or None, int(rest[i + 2]))
+            for i in range(0, len(rest), 3)
+        )
+        return SweepResult(int(released), int(examined), charged)
 
     async def state(self, key: str) -> LevelState:
         raw = await self._redis.hgetall(key)

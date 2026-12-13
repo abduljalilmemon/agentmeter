@@ -171,6 +171,7 @@ A refused call gets HTTP status **429** with a normal OpenAI-style error, so the
 
   ![The three plan metrics in Prometheus after the scripted loop agent ran](docs/prometheus.png)
 
+- **A call cut off by a crash is still counted:** if AgentMeter is killed in the middle of a call, the call can't report its real cost, so once its hold expires it's charged the most it could have cost.
 - **Restarts don't lose costs:** if Redis is down when a call finishes, the cost is retried in the background. With `settle_journal` set (the compose file sets it), it's also saved to disk, so a restart in the meantime doesn't lose it.
 - **Reset a stopped run:** `curl -X POST localhost:8080/admin/runs/ticket-4711/reset -H "Authorization: Bearer $AGENTMETER_ADMIN_TOKEN"`. This reopens the run but doesn't give back money: a run that is out of budget stays out of budget.
 

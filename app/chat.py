@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse, Response
 
 from app import proxy
 from app.breaker import GateResult, ProbeResult
-from app.budget import BudgetClient, Rejection, Reservation, SettleResult
+from app.budget import BudgetClient, Rejection, Reservation, SettleResult, spend_added
 from app.call_scripts import CallScripts, Finished
 from app.config import MICRO_PER_USD, Settings
 from app.estimate import Estimate, EstimateError, count_text_tokens, estimate
@@ -295,8 +295,10 @@ class _Settlement:
                         exc_info=True,
                     )
         identity = self._ctx.identity
-        if self._metrics is not None and outcome in (SettleResult.RELEASED, SettleResult.GONE):
-            self._metrics.record_spend(identity.agent, identity.team, actual)
+        if self._metrics is not None and outcome is not None:
+            self._metrics.record_spend(
+                identity.agent, identity.team, spend_added(outcome, actual, self._reservation)
+            )
         if finished is not None and finished.breaker_opened:
             if self._metrics is not None:
                 self._metrics.record_trip("loop")

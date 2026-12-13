@@ -90,7 +90,7 @@ def test_heartbeat_must_be_shorter_than_ttl() -> None:
 # --- sweep ----------------------------------------------------------------------------
 
 
-async def test_sweep_releases_expired_at_all_levels(
+async def test_sweep_charges_the_estimate_at_all_levels(
     budget: BudgetClient, redis_db: redis.Redis
 ) -> None:
     expired = await budget.reserve(ident(agent="bot", team="core"), 100)
@@ -100,17 +100,71 @@ async def test_sweep_releases_expired_at_all_levels(
 
     result = await budget.sweep()
     assert (result.released, result.examined) == (1, 1)
-    assert fields(redis_db, run_key("r1")) == {"limit": 1_000, "reserved": 0}
+    assert result.charged == (("bot", "core", 100),)
+    # The call never settled: its estimate is charged, at every level.
+    assert fields(redis_db, run_key("r1")) == {"limit": 1_000, "spent": 100, "reserved": 0}
     levels = {lv.name: lv.key for lv in expired.levels}
-    assert fields(redis_db, levels["agent"])["reserved"] == 30  # only `live` is left
-    assert fields(redis_db, levels["team"])["reserved"] == 30
-    assert not redis_db.exists(expired.key)
+    for name in ("agent", "team"):
+        state = fields(redis_db, levels[name])
+        assert (state["reserved"], state["spent"]) == (30, 100)  # only `live` is left
+    assert redis_db.hgetall(expired.key) == {
+        "swept": "100",
+        "charged": "\n".join(lv.key for lv in expired.levels),
+    }
+    assert redis_db.pttl(expired.key) > 0  # a tombstone, like a settle's
     assert redis_db.zrange(RESERVATIONS_KEY, 0, -1) == [live.id]
 
-    # Nothing left to sweep; the late settle of the swept call adds its cost only.
+    # Nothing left to sweep; a late settle corrects spent to the call's actual cost.
     assert (await budget.sweep()).released == 0
-    assert await budget.settle(expired, 40) is SettleResult.GONE
+    assert await budget.settle(expired, 40) is SettleResult.SWEPT
     assert fields(redis_db, run_key("r1")) == {"limit": 1_000, "spent": 40, "reserved": 0}
+    for name in ("agent", "team"):
+        assert fields(redis_db, levels[name])["spent"] == 40
+    assert await budget.settle(expired, 40) is SettleResult.DUPLICATE
+    assert fields(redis_db, run_key("r1"))["spent"] == 40
+
+
+async def test_a_late_settle_above_the_estimate_adds_the_difference(
+    budget: BudgetClient, redis_db: redis.Redis
+) -> None:
+    resv = await budget.reserve(ident(), 100)
+    assert isinstance(resv, Reservation)
+    expire_now(redis_db, resv)
+    await budget.sweep()
+    assert await budget.settle(resv, 130) is SettleResult.SWEPT
+    assert fields(redis_db, run_key("r1"))["spent"] == 130
+
+
+async def test_a_late_settle_skips_the_correction_where_nothing_was_charged(
+    budget: BudgetClient, redis_db: redis.Redis
+) -> None:
+    resv = await budget.reserve(ident(agent="bot"), 100)
+    assert isinstance(resv, Reservation)
+    expire_now(redis_db, resv)
+    agent = resv.levels[1].key
+    redis_db.delete(agent)  # the agent's day key expired before the sweep
+    await budget.sweep()
+    assert redis_db.hget(resv.key, "charged") == run_key("r1")
+    assert await budget.settle(resv, 40) is SettleResult.SWEPT
+    assert fields(redis_db, run_key("r1"))["spent"] == 40  # 100 charged, corrected to 40
+    assert fields(redis_db, agent)["spent"] == 40  # never charged: the actual cost, once
+
+
+async def test_with_charging_off_the_sweep_only_releases(redis_db: redis.Redis) -> None:
+    budget = await _client(budgets=BUDGETS, sweep_charges_estimate=False)
+    try:
+        expired = await budget.reserve(ident(agent="bot", team="core"), 100)
+        assert isinstance(expired, Reservation)
+        expire_now(redis_db, expired)
+        result = await budget.sweep()
+        assert (result.released, result.charged) == (1, ())
+        assert fields(redis_db, run_key("r1")) == {"limit": 1_000, "reserved": 0}
+        assert not redis_db.exists(expired.key)
+        assert not [f for _, f in redis_db.xrange("am:events")]
+        assert await budget.settle(expired, 40) is SettleResult.GONE  # adds its cost
+        assert fields(redis_db, run_key("r1")) == {"limit": 1_000, "spent": 40, "reserved": 0}
+    finally:
+        await budget._redis.aclose()
 
 
 async def test_sweep_waits_for_the_ttl(short_budget: BudgetClient, redis_db: redis.Redis) -> None:
@@ -173,8 +227,8 @@ async def test_concurrent_sweep_and_settle_release_once(
     for key in (lv.key for lv in live.levels):
         state = fields(redis_db, key)
         assert state["reserved"] == 30, key
-        # Each call's cost is counted once: a duplicate settle is a no-op, while a settle
-        # after a sweep (GONE) still counts the cost that the call really had.
+        # Each call's cost is counted once: a duplicate settle is a no-op, and a settle
+        # after a sweep (SWEPT) corrects the charged estimate to the call's real cost.
         counted = sum(r is not SettleResult.DUPLICATE for r in first + second)
         assert counted == 20
         assert state["spent"] == 20 * 7, key

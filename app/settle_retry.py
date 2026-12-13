@@ -42,7 +42,7 @@ from typing import Any
 
 import redis.asyncio as redis
 
-from app.budget import Reservation, SettleResult
+from app.budget import Reservation, SettleResult, spend_added
 from app.call_scripts import CallScripts
 from app.metrics import ProxyMetrics
 from app.settle_journal import SettleJournal, reservation_from_json, reservation_to_json
@@ -246,7 +246,11 @@ class SettleRetries:
         # DUPLICATE means an earlier attempt had landed (its reply was lost): the cost is
         # in Redis, but no metric counted it yet. RELEASED and GONE both added it now.
         reservation = item.reservation
-        self._metrics.record_spend(reservation.agent, reservation.team, item.actual)
+        # A SWEPT settle adds only what goes beyond the estimate the sweep counted.
+        added = item.actual
+        if result.settle is SettleResult.SWEPT:
+            added = spend_added(result.settle, item.actual, reservation)
+        self._metrics.record_spend(reservation.agent, reservation.team, added)
         log.warning(
             "settle recorded on retry run_id=%s reservation_id=%s actual_micro=%d "
             "tries=%d result=%s",

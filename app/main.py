@@ -70,7 +70,9 @@ def create_app(
         app.state.breaker = BreakerClient(app.state.redis, cfg)
         app.state.scripts = CallScripts(app.state.redis, app.state.budget, app.state.breaker)
         app.state.http = proxy.create_client(cfg.upstream_timeout_seconds, upstream_transport)
-        sweeper = asyncio.create_task(run_sweeper(app.state.budget, cfg.sweep_interval_seconds))
+        sweeper = asyncio.create_task(
+            run_sweeper(app.state.budget, cfg.sweep_interval_seconds, app.state.metrics)
+        )
         # Failed settles are retried for half the settled tombstone's life (settle_retry.py).
         app.state.settle_retries = SettleRetries(
             app.state.scripts,

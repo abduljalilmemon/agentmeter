@@ -229,9 +229,22 @@ async def test_call_settled_after_sweep(budget: BudgetClient, redis_db: redis.Re
     assert isinstance(resv, Reservation)
     redis_db.zadd("am:resv", {resv.id: 0})
     await budget.sweep()
-    assert await budget.settle(resv, 5) is SettleResult.GONE
-    (event,) = events(redis_db, "call_settled")
-    assert (event["reservation_state"], event["agent"], event["team"]) == ("gone", "", "")
+    assert await budget.settle(resv, 5) is SettleResult.SWEPT
+    swept, corrected = events(redis_db, "call_settled")
+    assert (swept["reservation_state"], swept["how"], swept["cost_micro"]) == (
+        "swept",
+        "estimate:swept",
+        "300",
+    )
+    assert (corrected["reservation_state"], corrected["agent"], corrected["team"]) == (
+        "swept",
+        "",
+        "",
+    )
+    # cost_micro is what each event added to spent: summed, the call cost 5.
+    assert (corrected["cost_micro"], corrected["actual_micro"]) == ("-295", "5")
+    assert corrected["swept_micro"] == "300"
+    assert int(swept["cost_micro"]) + int(corrected["cost_micro"]) == 5
 
 
 @pytest.mark.parametrize("stream", [False, True])
