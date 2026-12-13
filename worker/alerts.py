@@ -16,14 +16,27 @@ before the worker first ran are still delivered):
   being retried.
 
 Any number of workers can share the group: each entry goes to one of them.
+
+Dead letters, once the cause is fixed (``docker compose run --rm worker python -m
+worker.alerts replay-dead``):
+
+- ``list-dead [--limit N]`` prints the oldest dead-lettered alerts.
+- ``replay-dead [--id ID ...] [--limit N]`` posts them to the webhook again, oldest
+  first (or only the given ``am:alerts:dead`` ids), with ``(replayed)`` at the end of
+  the text. Each is deleted from ``am:alerts:dead`` only after a 2xx; a failed one stays
+  for the next replay. Exits 1 if any failed. Run one replay at a time: two at once can
+  post an alert twice.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 import os
 import socket
+import sys
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -45,6 +58,7 @@ log = logging.getLogger("agentmeter.worker")
 
 BATCH = 50
 BLOCK_MS = 5_000
+REPLAY_LIMIT = 100
 
 
 class AlertWorker:
@@ -174,6 +188,69 @@ class AlertWorker:
         log.info("alert %s delivered%s: %s", entry_id, " on retry" if retry else "", text)
 
 
+@dataclass
+class ReplayResult:
+    replayed: list[str] = field(default_factory=list)  # am:alerts:dead ids, now deleted
+    failed: list[str] = field(default_factory=list)  # still in am:alerts:dead
+    missing: list[str] = field(default_factory=list)  # asked for by id, not there
+    remaining: int = 0  # entries left in am:alerts:dead
+
+
+async def dead_letters(
+    client: redis.Redis, ids: list[str] | None = None, limit: int = REPLAY_LIMIT
+) -> tuple[list[tuple[str, dict[str, str]]], list[str]]:
+    """The given dead letters (and the ids not found), or the ``limit`` oldest."""
+    if not ids:
+        rows = await client.xrange(DEAD_LETTER_KEY, count=limit)
+        return [(_s(i), decode(f)) for i, f in rows], []
+    found, missing = [], []
+    for dead_id in ids:
+        rows = await client.xrange(DEAD_LETTER_KEY, min=dead_id, max=dead_id)
+        if rows:
+            found.append((_s(rows[0][0]), decode(rows[0][1])))
+        else:
+            missing.append(dead_id)
+    return found, missing
+
+
+def dead_letter_text(fields: dict[str, str]) -> str:
+    """The alert's text, with the original am:events id (not the dead letter's)."""
+    alert = {k: v for k, v in fields.items() if k not in ("event_id", "attempts")}
+    return alert_text(alert, fields.get("event_id"))
+
+
+async def replay_dead(
+    client: redis.Redis,
+    settings: Settings,
+    http: httpx.AsyncClient,
+    ids: list[str] | None = None,
+    limit: int = REPLAY_LIMIT,
+) -> ReplayResult:
+    """Post dead-lettered alerts to the webhook again; delete each after a 2xx."""
+    url = settings.alerts.webhook_url
+    if not url:
+        raise ValueError("alerts.webhook_url is not set: there is nowhere to replay to")
+    entries, missing = await dead_letters(client, ids, limit)
+    result = ReplayResult(missing=missing)
+    for dead_id, fields in entries:
+        text = f"{dead_letter_text(fields)} (replayed)"
+        try:
+            resp = await http.post(url, json={"text": text})
+            ok = resp.is_success
+            why = f"webhook answered {resp.status_code}"
+        except httpx.HTTPError as exc:
+            ok, why = False, repr(exc)
+        if ok:
+            await client.xdel(DEAD_LETTER_KEY, dead_id)
+            result.replayed.append(dead_id)
+            log.info("dead letter %s replayed: %s", dead_id, text)
+        else:
+            result.failed.append(dead_id)
+            log.warning("dead letter %s not replayed (%s); it stays", dead_id, why)
+    result.remaining = await client.xlen(DEAD_LETTER_KEY)
+    return result
+
+
 def _s(value: Any) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
 
@@ -184,9 +261,58 @@ def consumer_name() -> str:
     return os.environ.get("AGENTMETER_WORKER_NAME") or socket.gethostname()
 
 
-async def main() -> None:
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m worker.alerts")
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("run", help="deliver alerts (the default)")
+    listing = sub.add_parser("list-dead", help="print dead-lettered alerts, oldest first")
+    listing.add_argument("--limit", type=int, default=REPLAY_LIMIT)
+    replay = sub.add_parser("replay-dead", help="post dead-lettered alerts again")
+    replay.add_argument(
+        "--id", dest="ids", action="append", metavar="ID", help="am:alerts:dead id (repeatable)"
+    )
+    replay.add_argument("--limit", type=int, default=REPLAY_LIMIT)
+    return parser
+
+
+async def dead_letter_command(args: argparse.Namespace, settings: Settings) -> int:
+    """``list-dead`` and ``replay-dead``. Returns the exit code."""
+    if args.limit < 1:
+        print("--limit must be at least 1", file=sys.stderr)
+        return 2
+    client = redis.from_url(settings.redis_url, decode_responses=True)
+    try:
+        if args.command == "list-dead":
+            entries, _ = await dead_letters(client, limit=args.limit)
+            for dead_id, fields in entries:
+                attempts = fields.get("attempts", "?")
+                print(f"{dead_id} attempts={attempts} {dead_letter_text(fields)}")
+            total = await client.xlen(DEAD_LETTER_KEY)
+            print(f"{len(entries)} shown, {total} dead-lettered")
+            return 0
+        if not settings.alerts.webhook_url:
+            print("alerts.webhook_url is not set: nowhere to replay to", file=sys.stderr)
+            return 2
+        timeout = settings.alerts.webhook_timeout_seconds
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            result = await replay_dead(client, settings, http, args.ids, args.limit)
+        for dead_id in result.missing:
+            print(f"{dead_id}: not in {DEAD_LETTER_KEY}", file=sys.stderr)
+        print(
+            f"{len(result.replayed)} replayed, {len(result.failed)} failed, "
+            f"{result.remaining} left in {DEAD_LETTER_KEY}"
+        )
+        return 1 if result.failed or result.missing else 0
+    finally:
+        await client.aclose()
+
+
+async def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
     settings = load_settings()
     logging.basicConfig(level=settings.log_level, format="%(levelname)s %(name)s: %(message)s")
+    if args.command in ("list-dead", "replay-dead"):
+        return await dead_letter_command(args, settings)
     client = redis.from_url(settings.redis_url, decode_responses=True)
     metrics = WorkerMetrics()
     start_http_server(settings.worker_metrics_port, registry=metrics.registry)
@@ -198,7 +324,8 @@ async def main() -> None:
             await worker.run_forever()
         finally:
             await client.aclose()
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

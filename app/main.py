@@ -13,6 +13,7 @@ import redis.asyncio as redis
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from pydantic import SecretStr
 
 from app import proxy
 from app.breaker import BreakerClient
@@ -103,8 +104,9 @@ def create_app(
         token) is required, as the metrics name agents and teams and show their spend."""
         cfg: Settings = request.app.state.settings
         if cfg.metrics_token is not None:
-            tokens = [cfg.metrics_token, cfg.admin_token]
-            if not any(t and _bearer_matches(request, t.get_secret_value()) for t in tokens):
+            current = [cfg.metrics_token, cfg.admin_token]
+            previous = [cfg.metrics_token_previous, cfg.admin_token_previous]
+            if not _authorized(request, current, previous, "metrics"):
                 return _unauthorized("Invalid or missing metrics token")
         return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
@@ -241,7 +243,7 @@ def _admin_denied(request: Request, name: str, what: str = "run") -> JSONRespons
     cfg: Settings = request.app.state.settings
     if cfg.admin_token is None:
         return JSONResponse({"detail": "Not Found"}, status_code=404)
-    if not _bearer_matches(request, cfg.admin_token.get_secret_value()):
+    if not _authorized(request, [cfg.admin_token], [cfg.admin_token_previous], "admin"):
         return _unauthorized("Invalid or missing admin token")
     if not is_valid_id(name):
         return JSONResponse({"detail": f"Invalid {what} id"}, status_code=400)
@@ -250,6 +252,23 @@ def _admin_denied(request: Request, name: str, what: str = "run") -> JSONRespons
 
 def _unauthorized(detail: str) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+
+
+def _authorized(
+    request: Request,
+    current: list[SecretStr | None],
+    previous: list[SecretStr | None],
+    scope: str,
+) -> bool:
+    """Whether the bearer token is one of ``current`` or (while it's being rotated out)
+    ``previous``. A previous token's use is counted, so an operator can see when clients
+    have moved to the new one and the old one can be removed."""
+    if any(t and _bearer_matches(request, t.get_secret_value()) for t in current):
+        return True
+    if any(t and _bearer_matches(request, t.get_secret_value()) for t in previous):
+        request.app.state.metrics.previous_token.labels(scope).inc()
+        return True
+    return False
 
 
 def _bearer_matches(request: Request, token: str) -> bool:

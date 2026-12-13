@@ -286,6 +286,11 @@ class Settings(BaseSettings):
     # Bearer token for GET /metrics (the admin token works too). Unset: /metrics is open,
     # as Prometheus scrapes it without credentials by default.
     metrics_token: SecretStr | None = None
+    # Rotation: the token being replaced, still accepted next to the current one until
+    # every client has the new one (am_auth_previous_token_total shows when). Each needs
+    # its current token set.
+    admin_token_previous: SecretStr | None = None
+    metrics_token_previous: SecretStr | None = None
     # A run's budget key lives this long after its last reserve.
     run_ttl_seconds: int = Field(default=7 * 86_400, gt=0)
     # An unsettled reservation is released by the sweeper this long after its last
@@ -322,13 +327,22 @@ class Settings(BaseSettings):
     def _empty_path_is_none(cls, v: Any) -> Any:
         return None if isinstance(v, str) and not v.strip() else v
 
-    @field_validator("admin_token", "metrics_token", mode="before")
+    @field_validator(
+        "admin_token",
+        "metrics_token",
+        "admin_token_previous",
+        "metrics_token_previous",
+        mode="before",
+    )
     @classmethod
     def _empty_token_is_none(cls, v: Any) -> Any:
         return None if v is None or (isinstance(v, str) and not v.strip()) else v
 
     @model_validator(mode="after")
     def _reservation_outlives_calls(self) -> Settings:
+        for name in ("admin_token", "metrics_token"):
+            if getattr(self, f"{name}_previous") is not None and getattr(self, name) is None:
+                raise ValueError(f"{name}_previous is set without {name}")
         if self.reservation_ttl_seconds <= self.upstream_timeout_seconds:
             raise ValueError("reservation_ttl_seconds must exceed upstream_timeout_seconds")
         if self.reservation_heartbeat_seconds >= self.reservation_ttl_seconds:

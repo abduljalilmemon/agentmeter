@@ -151,6 +151,7 @@ All values are strings: money in integer micro-USD, thresholds in integer basis 
 - An entry is acknowledged (`XACK`) only after the webhook answers 2xx. A failed post stays pending and is retried once it has been idle for `alerts.retry_idle_seconds`, by this worker or any other (`XAUTOCLAIM`). Delivery is at least once.
 - Without a `webhook_url`, alerts are logged at WARNING and acknowledged.
 - An alert delivered more than `alerts.max_attempts` times (default 10) is logged at ERROR, copied to the `am:alerts:dead` stream (with `event_id` and `attempts`) and acknowledged, so a poison alert stops being retried.
+- Once the cause is fixed (a wrong webhook URL, a revoked Slack hook), replay them: `python -m worker.alerts list-dead` prints the oldest (`--limit`, default 100), and `python -m worker.alerts replay-dead` posts them to the webhook again, oldest first, or only those given with `--id <am:alerts:dead id>` (repeatable). The text ends with `(replayed)` and keeps the original `(event <id>)`. Each one is deleted from `am:alerts:dead` only after a 2xx; a failed one stays for the next replay, and the command exits 1. With compose: `docker compose run --rm worker python -m worker.alerts replay-dead`. Run one replay at a time, as two at once can post an alert twice.
 - Each post ends with `(event <stream id>)`, so a repeated delivery can be recognized as the same alert.
 - The group is created on first start from the beginning of the stream, so alerts written before the worker ever ran are still delivered.
 
@@ -177,6 +178,7 @@ Every proxy replica serves `GET /metrics`. It's open by default, as Prometheus s
 | `am_requests_total` | counter | `status`, `reason`, `level` | `/v1/chat/completions` responses. For a 429, `reason` is `budget`, `loop` or `step_cap`, and `level` is `run`, `agent` or `team` for budget refusals. |
 | `am_settle_failures_total` | counter | none | Settles given up on after their retries (Redis unreachable for too long, a full retry queue, or a shutdown): that call's cost was not recorded. |
 | `am_settles_pending` | gauge | none | Failed settles waiting for a retry. |
+| `am_auth_previous_token_total` | counter | `scope` (`admin`, `metrics`) | Requests authorized with a token being rotated out (`admin_token_previous`, `metrics_token_previous`). When it stops growing, every client has the new token. |
 | `am_alerts_delivered_total` | counter | none | Worker: alerts the webhook accepted (2xx). |
 | `am_alerts_dead_total` | counter | none | Worker: alerts dead-lettered after `alerts.max_attempts`. |
 
@@ -241,6 +243,14 @@ curl -X POST localhost:8080/admin/runs/ticket-4711/reset -H "Authorization: Bear
 The reset closes the run's breaker and clears its step count, request fingerprints and tool-call streak. It never touches money: `spent`, `reserved` and the limit stay as they are, so a run whose budget is exhausted is still refused with `reason=budget`.
 
 The endpoint is enabled only when `admin_token` is set (for example with `AGENTMETER_ADMIN_TOKEN`). Without one it returns 404. A missing or wrong bearer token gives 401.
+
+### Rotating a token
+
+1. Set the new token as `admin_token` and the old one as `admin_token_previous` (`AGENTMETER_ADMIN_TOKEN`, `AGENTMETER_ADMIN_TOKEN_PREVIOUS`), and restart the replicas. Both tokens work.
+2. Give clients the new token. `am_auth_previous_token_total{scope="admin"}` counts requests that still use the old one.
+3. Once it stops growing, remove `admin_token_previous` and restart again. The old token now gets 401.
+
+`metrics_token` rotates the same way with `metrics_token_previous` (`scope="metrics"`).
 
 The agent breaker has its own pair, with the same access rules:
 
@@ -317,8 +327,10 @@ events:
 | `loop.agents.<name>` | none | Overrides of `repeat_threshold`, `step_cap`, `consecutive_tool_calls`, `max_cycle`, `cooldown_seconds` and `agent_breaker_runs` for one agent. |
 | `log_level` | `INFO` | Log level of the proxy and the alert worker: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (any case). `DEBUG` adds one `settled` line per call. |
 | `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`, `GET /runs/{id}` and the run page. Unset or empty disables them (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
+| `admin_token_previous` | unset | For rotation: the token being replaced, accepted next to `admin_token` until removed. Needs `admin_token`. See [Rotating a token](#rotating-a-token). |
 | `settle_journal` | unset | A file on local disk that keeps failed settles across a restart; replayed at the next start. One file per replica, never shared. Unset: failed settles are retried from memory only. |
 | `metrics_token` | unset | Bearer token for `GET /metrics` (the admin token is accepted too). Unset or empty: `/metrics` is open. Prefer `AGENTMETER_METRICS_TOKEN`. |
+| `metrics_token_previous` | unset | The same for `metrics_token` (`admin_token_previous` is accepted on `/metrics` too). |
 | `alerts.thresholds` | `[0.5, 0.75, 0.9]` | Alert thresholds as ratios, stored as integer basis points. Strictly increasing, finer than 1 bp is rejected. |
 | `alerts.committed_thresholds` | `[]` | Early-warning thresholds on spent plus reserved, checked when a call is admitted (`threshold_committed`). Same rules as `thresholds`. Empty: off. |
 | `alerts.webhook_url` | unset | Slack-compatible incoming webhook for the worker. Unset or empty: alerts are only logged. |

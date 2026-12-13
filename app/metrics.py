@@ -91,6 +91,13 @@ class ProxyMetrics:
         self.settles_pending = Gauge(
             "am_settles_pending", "Failed settles waiting for a retry", registry=r
         )
+        self.previous_token = Counter(
+            "am_auth_previous_token",
+            "Requests authorized with a token being rotated out (admin_token_previous, "
+            "metrics_token_previous)",
+            ["scope"],
+            registry=r,
+        )
         self.requests = Counter(
             "am_requests",
             "Chat completion responses by status (429s by reason and level)",
