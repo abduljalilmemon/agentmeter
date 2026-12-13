@@ -46,6 +46,7 @@ CALL_SETTLED = "call_settled"
 THRESHOLD_CROSSED = "threshold_crossed"
 THRESHOLD_COMMITTED = "threshold_committed"
 BREAKER_OPEN = "breaker_open"
+ADMIN_ACTION = "admin_action"  # audit: run_reset, agent_reset, alerts_replayed (not posted)
 ALERT_TYPES = frozenset({THRESHOLD_CROSSED, THRESHOLD_COMMITTED, BREAKER_OPEN})
 
 BPS = 10_000

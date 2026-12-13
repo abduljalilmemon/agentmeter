@@ -44,6 +44,7 @@ import enum
 import json
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -106,6 +107,16 @@ def _s(value: Any) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
+def _hash(flat: list[Any]) -> dict[str, str | int]:
+    """A hash returned by a script as HGETALL's flat field, value list."""
+    return {_s(flat[i]): _s(flat[i + 1]) for i in range(0, len(flat), 2)}
+
+
+def _pairs(audit: Mapping[str, str] | None) -> list[str]:
+    """Audit fields as the scripts' trailing field, value ARGV pairs."""
+    return [str(x) for k, v in (audit or {}).items() for x in (k, v)]
+
+
 @dataclass(frozen=True, slots=True)
 class GateResult:
     allowed: bool
@@ -152,6 +163,8 @@ class BreakerClient:
         self._settings = settings
         self._gate = client.register_script(compose("gate", "agenttrip"))
         self._toolcall = client.register_script(compose("toolcall", "agenttrip"))
+        self._reset = client.register_script(compose("reset"))
+        self._agent_reset = client.register_script(compose("agentreset"))
 
     def limits(self, agent: str | None) -> LoopLimits:
         return self._settings.loop.limits_for(agent)
@@ -312,34 +325,47 @@ class BreakerClient:
         keys, args = self.tool_call_call(run_id, agent, fingerprint, team)
         return self.tool_call_outcome(await self._toolcall(keys=keys, args=args))
 
-    async def reset(self, run_id: str) -> ResetResult:
-        """Close the breaker and forget the step count and fingerprints (not the money)."""
-        keys = [breaker_key(run_id), steps_key(run_id), fingerprints_key(run_id)]
+    async def reset(self, run_id: str, audit: Mapping[str, str] | None = None) -> ResetResult:
+        """Close the breaker and forget the step count and fingerprints (not the money).
+
+        reset.lua also writes an ``admin_action`` event, with ``audit`` (who asked: via,
+        token, client) and the state before, in the same atomic step."""
+        keys = [
+            breaker_key(run_id),
+            steps_key(run_id),
+            fingerprints_key(run_id),
+            tool_calls_key(run_id),
+            legacy_tool_calls_key(run_id),
+            history_key(run_id),
+            STREAM_KEY,
+        ]
         # The report's breaker history keeps the reset too (beyond the spec: who reads
         # the history should see why an open breaker is closed again).
         entry = json.dumps({"event": "reset", "at_ms": int(time.time() * 1000)})
-        async with self._redis.pipeline(transaction=True) as pipe:
-            pipe.hgetall(breaker_key(run_id))
-            pipe.get(steps_key(run_id))
-            pipe.delete(*keys, tool_calls_key(run_id), legacy_tool_calls_key(run_id))
-            pipe.rpush(history_key(run_id), entry)
-            pipe.ltrim(history_key(run_id), -HISTORY_LEN, -1)
-            pipe.expireat(history_key(run_id), self._expire_at())
-            breaker, steps, *_ = await pipe.execute()
-        fields: dict[str, str | int] = {_s(k): _s(v) for k, v in breaker.items()}
+        args = [
+            entry,
+            HISTORY_LEN,
+            self._expire_at(),
+            self._settings.events.stream_maxlen,
+            run_id,
+            *_pairs(audit),
+        ]
+        breaker, steps = await self._reset(keys=keys, args=args)
+        fields: dict[str, str | int] = _hash(breaker)
         for name in _INT_FIELDS & fields.keys():
             fields[name] = int(fields[name])
         return ResetResult(fields or None, int(steps or 0))
 
-    async def reset_agent(self, agent: str) -> AgentResetResult:
+    async def reset_agent(
+        self, agent: str, audit: Mapping[str, str] | None = None
+    ) -> AgentResetResult:
         """Close the agent's breaker and forget its stopped runs. Each run's own breaker
-        is left as it is: reset those one by one."""
-        async with self._redis.pipeline(transaction=True) as pipe:
-            pipe.hgetall(agent_breaker_key(agent))
-            pipe.zcard(agent_trips_key(agent))
-            pipe.delete(agent_breaker_key(agent), agent_trips_key(agent))
-            breaker, runs, _ = await pipe.execute()
-        fields: dict[str, str | int] = {_s(k): _s(v) for k, v in breaker.items()}
+        is left as it is: reset those one by one. Writes an ``admin_action`` event, like
+        ``reset``."""
+        keys = [agent_breaker_key(agent), agent_trips_key(agent), STREAM_KEY]
+        args = [self._settings.events.stream_maxlen, agent, *_pairs(audit)]
+        breaker, runs = await self._agent_reset(keys=keys, args=args)
+        fields: dict[str, str | int] = _hash(breaker)
         for name in ("runs", "opened_ms"):
             if name in fields:
                 fields[name] = int(fields[name])

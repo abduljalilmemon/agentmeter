@@ -153,15 +153,16 @@ def create_app(
         if (denied := _admin_denied(request, run_id)) is not None:
             return denied
         try:
-            result = await request.app.state.breaker.reset(run_id)
+            result = await request.app.state.breaker.reset(run_id, _audit(request))
         except (redis.RedisError, OSError):
             log.exception("reset failed run_id=%s", run_id)
             return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
         log.warning(
-            "admin reset run_id=%s breaker_was=%s steps_was=%d",
+            "admin reset run_id=%s breaker_was=%s steps_was=%d token=%s client=%s",
             run_id,
             result.breaker,
             result.steps,
+            *_who(request),
         )
         return JSONResponse(
             {
@@ -193,12 +194,16 @@ def create_app(
         if (denied := _admin_denied(request, agent, "agent")) is not None:
             return denied
         try:
-            result = await request.app.state.breaker.reset_agent(agent)
+            result = await request.app.state.breaker.reset_agent(agent, _audit(request))
         except (redis.RedisError, OSError):
             log.exception("agent reset failed agent=%s", agent)
             return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
         log.warning(
-            "admin reset agent=%s breaker_was=%s runs_was=%d", agent, result.breaker, result.runs
+            "admin reset agent=%s breaker_was=%s runs_was=%d token=%s client=%s",
+            agent,
+            result.breaker,
+            result.runs,
+            *_who(request),
         )
         return JSONResponse(
             {"agent": agent, "reset": True, "breaker_was": result.breaker, "runs_was": result.runs}
@@ -264,11 +269,28 @@ def _authorized(
     ``previous``. A previous token's use is counted, so an operator can see when clients
     have moved to the new one and the old one can be removed."""
     if any(t and _bearer_matches(request, t.get_secret_value()) for t in current):
+        request.state.am_token = "current"
         return True
     if any(t and _bearer_matches(request, t.get_secret_value()) for t in previous):
         request.app.state.metrics.previous_token.labels(scope).inc()
+        request.state.am_token = "previous"
         return True
     return False
+
+
+def _who(request: Request) -> tuple[str, str]:
+    audit = _audit(request)
+    return audit["token"], audit["client"]
+
+
+def _audit(request: Request) -> dict[str, str]:
+    """Who asked for an admin action, for its ``admin_action`` event: the API, which
+    token (``current`` or ``previous``, during a rotation) and the client address."""
+    return {
+        "via": "http",
+        "token": getattr(request.state, "am_token", ""),
+        "client": request.client.host if request.client else "",
+    }
 
 
 def _bearer_matches(request: Request, token: str) -> bool:

@@ -136,6 +136,7 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 | `threshold_committed` | `reserve.lua` | The early warning (`alerts.committed_thresholds`): like `threshold_crossed`, with `committed` (spent plus money held by calls in progress) instead of `spent`. |
 | `breaker_open` | `gate.lua`, `toolcall.lua`, `probe.lua` | `run`, `agent`, `team`, `reason`, `source`, `spent`, and `steps` (request repeats or step cap: the run's step count) or `count` and `cycle` (response side: repetitions of a tool-call cycle). `probe: 1` when a half-open probe reopened it. |
 | `breaker_closed` | `probe.lua` | `run`, `agent`, `team`, `how` (`probe`), `spent`: a half-open probe closed the breaker. Not posted as an alert. |
+| `admin_action` | `reset.lua`, `agentreset.lua`, `replay-dead` | The audit trail (see [Admin](#admin)): `action` (`run_reset`, `agent_reset`, `alerts_replayed`), the target (`run` or `agent`), the state before (`breaker_was` and `steps_was` or `runs_was`; for a replay the `replayed` and `failed` dead-letter ids and `remaining`), and who: `via` (`http` or `cli`), `token` (`current` or `previous`) and `client` (the caller's address, or the host the command ran on). Not posted as an alert. |
 
 All values are strings: money in integer micro-USD, thresholds in integer basis points. The stream is capped with `XADD MAXLEN ~ events.stream_maxlen`.
 
@@ -243,6 +244,14 @@ curl -X POST localhost:8080/admin/runs/ticket-4711/reset -H "Authorization: Bear
 The reset closes the run's breaker and clears its step count, request fingerprints and tool-call streak. It never touches money: `spent`, `reserved` and the limit stay as they are, so a run whose budget is exhausted is still refused with `reason=budget`.
 
 The endpoint is enabled only when `admin_token` is set (for example with `AGENTMETER_ADMIN_TOKEN`). Without one it returns 404. A missing or wrong bearer token gives 401.
+
+**Audit trail.** Every admin action (a run reset, an agent reset, a dead-letter replay) writes an `admin_action` event to `am:events`, in the same atomic step as the change: what was done, to which run or agent, what it looked like before, which token was used (`current`, or `previous` during a rotation) and the client address. Refused requests and reads write nothing. The stream is capped by `events.stream_maxlen`, so copy the events elsewhere if you need to keep them longer:
+
+```bash
+redis-cli XRANGE am:events - + | grep -A 20 admin_action
+```
+
+The client address is the TCP peer, so behind a load balancer it's the balancer's address.
 
 ### Rotating a token
 
@@ -392,7 +401,7 @@ Budget state in Redis (all values integer micro-USD):
 
 The breaker keys expire together with the run's budget key.
 
-The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, in [app/breaker.py](../app/breaker.py)), and `reserve`, `settle`, `extend` and `sweep`. Each runs atomically, so a settle and a sweep racing for the same reservation release it exactly once. The proxy runs them in pairs, so each call costs two Redis round trips: `admit` runs `gate` then `reserve` before the call is forwarded, and `finish` runs `settle` then `toolcall` after the response ([app/call_scripts.py](../app/call_scripts.py)). The pairs are built at startup from the same files, wrapped unchanged as Lua functions, so each check has one definition. The client and the full key documentation are in [app/budget.py](../app/budget.py). The sweeper loop is in [app/sweeper.py](../app/sweeper.py).
+The scripts are in [app/lua/](../app/lua/): `gate` and `toolcall` (the breaker, in [app/breaker.py](../app/breaker.py)), `reset` and `agentreset` (the admin resets), and `reserve`, `settle`, `extend` and `sweep`. Each runs atomically, so a settle and a sweep racing for the same reservation release it exactly once. The proxy runs them in pairs, so each call costs two Redis round trips: `admit` runs `gate` then `reserve` before the call is forwarded, and `finish` runs `settle` then `toolcall` after the response ([app/call_scripts.py](../app/call_scripts.py)). The pairs are built at startup from the same files, wrapped unchanged as Lua functions, so each check has one definition. The client and the full key documentation are in [app/budget.py](../app/budget.py). The sweeper loop is in [app/sweeper.py](../app/sweeper.py).
 
 ## Known limitations
 

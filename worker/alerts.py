@@ -36,6 +36,7 @@ import logging
 import os
 import socket
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -45,6 +46,7 @@ from prometheus_client import start_http_server
 
 from app.config import Settings, load_settings
 from app.events import (
+    ADMIN_ACTION,
     ALERT_TYPES,
     ALERTS_GROUP,
     DEAD_LETTER_KEY,
@@ -225,8 +227,12 @@ async def replay_dead(
     http: httpx.AsyncClient,
     ids: list[str] | None = None,
     limit: int = REPLAY_LIMIT,
+    audit: Mapping[str, str] | None = None,
 ) -> ReplayResult:
-    """Post dead-lettered alerts to the webhook again; delete each after a 2xx."""
+    """Post dead-lettered alerts to the webhook again; delete each after a 2xx.
+
+    When any was tried, an ``admin_action`` event (``alerts_replayed``) records the ids
+    replayed and failed, with ``audit`` (who ran it)."""
     url = settings.alerts.webhook_url
     if not url:
         raise ValueError("alerts.webhook_url is not set: there is nowhere to replay to")
@@ -248,6 +254,16 @@ async def replay_dead(
             result.failed.append(dead_id)
             log.warning("dead letter %s not replayed (%s); it stays", dead_id, why)
     result.remaining = await client.xlen(DEAD_LETTER_KEY)
+    if entries:
+        event = {
+            "type": ADMIN_ACTION,
+            "action": "alerts_replayed",
+            "replayed": ",".join(result.replayed),
+            "failed": ",".join(result.failed),
+            "remaining": result.remaining,
+            **(audit or {}),
+        }
+        await client.xadd(STREAM_KEY, event, maxlen=settings.events.stream_maxlen, approximate=True)
     return result
 
 
@@ -295,7 +311,8 @@ async def dead_letter_command(args: argparse.Namespace, settings: Settings) -> i
             return 2
         timeout = settings.alerts.webhook_timeout_seconds
         async with httpx.AsyncClient(timeout=timeout) as http:
-            result = await replay_dead(client, settings, http, args.ids, args.limit)
+            audit = {"via": "cli", "client": socket.gethostname()}
+            result = await replay_dead(client, settings, http, args.ids, args.limit, audit)
         for dead_id in result.missing:
             print(f"{dead_id}: not in {DEAD_LETTER_KEY}", file=sys.stderr)
         print(

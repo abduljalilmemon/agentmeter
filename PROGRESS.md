@@ -175,6 +175,11 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - **Dead-letter replay:** `python -m worker.alerts list-dead` and `replay-dead [--id ...] [--limit N]` (the default command is still the worker, also as `run`). A replay posts straight to the webhook rather than re-adding the alert to `am:events`, so the event stream keeps exactly one entry per threshold crossing. The text ends with `(replayed)` and keeps the original event id; an entry is XDELed only after a 2xx, and a failure leaves it as it was. Exit codes: 0 all replayed, 1 any failed or an `--id` not found, 2 no webhook or a bad `--limit`. No lock: two replays at once can post twice (documented).
   - Tests: `tests/test_token_rotation.py` (13) and `tests/test_dead_letter_replay.py` (9, including a worker dead-lettering an alert and the replay delivering it). Accepting the previous token nowhere, not counting it, counting the current one, dropping the config check, deleting on failure and a 0 exit on failure each fail tests.
   - No new dependencies.
+- Audit trail (2026-12-13).
+  - **`admin_action` events:** the run and agent resets moved from MULTI pipelines into `reset.lua` and `agentreset.lua`, which read the state before, reset, and XADD the event in one script, so the event can carry `breaker_was` / `steps_was` / `runs_was` and exists exactly when the reset happened. The endpoints pass `via: http`, `token` (`current` or `previous`) and `client` (the TCP peer); a reset called from code without them still records itself. `replay-dead` writes one `alerts_replayed` event per run that tried anything (`via: cli`, `client` = hostname), with the replayed and failed ids. Not in `ALERT_TYPES`, so the worker acks them without posting. The reset log lines carry the token and client too.
+  - Tests: `tests/test_audit_trail.py` (7). Dropping either script's XADD, its audit fields or the state before, recording the wrong token, the client, or the replay event each fail a test.
+  - Lockfile open question closed: `requirements.lock` already answered it in M5.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
@@ -284,7 +289,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 - **Mock upstream:** `MOCK_TOOL_CALL` (JSON `{name, arguments}`) answers with that tool call and a fresh call id each time. Streaming sends id + name, then the arguments in two pieces, like OpenAI.
 - **Lost reservation mid-stream:** the heartbeat's result is checked once per upstream chunk, so an idle upstream ends the stream no later than its `upstream_timeout_seconds`.
 
-- **Events are written inside the scripts:** `call_settled` and `threshold_crossed` in `settle.lua`, `breaker_open` in `gate.lua` and `toolcall.lua`. An event therefore exists exactly when its state change happened (atomic with it), and a duplicate settle (`DUPLICATE`) writes nothing. The stream key and every flag key go through `KEYS`.
+- **Events are written inside the scripts:** `call_settled` and `threshold_crossed` in `settle.lua`, `breaker_open` in `gate.lua` and `toolcall.lua`, `admin_action` in `reset.lua` and `agentreset.lua`. An event therefore exists exactly when its state change happened (atomic with it), and a duplicate settle (`DUPLICATE`) writes nothing. The stream key and every flag key go through `KEYS`.
   - Every XADD uses `MAXLEN ~ events.stream_maxlen` (default 100000). `~` lets Redis trim whole nodes, so the length is approximate.
 - **`call_settled` fields:** `run`, `agent`, `team`, `model`, `prompt_tokens`, `completion_tokens`, `cost_micro`, `estimate_micro`, `how`, `reservation`, `reservation_state` (`released`/`gone`).
   - The tokens are the ones the cost was priced from: usage when it arrived, the worst case (estimated input + max output) for `estimate:*` settlements, estimated input + streamed tokens for `tiktoken`, and 0/0 for a 0 settle.
@@ -341,12 +346,12 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 - **Poison alerts:** resolved in the M4 follow-ups (`alerts.max_attempts`, `am:alerts:dead`), and replayable since 2026-12-13 (`python -m worker.alerts replay-dead`).
 - **Duplicate posts:** delivery is at least once. A worker killed between the webhook's 2xx and the XACK posts that alert again. Slack has no idempotency key; the text now carries the stream id so duplicates are recognizable.
 - **Alerts on reserved money:** resolved on 2026-12-13 with the optional `alerts.committed_thresholds`. The spent thresholds are unchanged (per spec).
-- **Admin auth:** a single static bearer token, plus an optional `metrics_token` for `/metrics` (2026-12-07). Rotation since 2026-12-13 (`admin_token_previous`, `metrics_token_previous`). Still open: per-operator tokens and an audit trail (the reset is only logged at WARNING).
+- **Admin auth:** a single static bearer token, plus an optional `metrics_token` for `/metrics` (2026-12-07). Rotation since 2026-12-13 (`admin_token_previous`, `metrics_token_previous`), and an audit trail (`admin_action` events) the same day. Still open: per-operator tokens, so the audit says who rather than which token.
 - **Period boundaries:** day and month key names still come from each replica's clock (NTP assumed). Moving them to Redis `TIME` would mean computing the key names inside the script, which breaks the declared-`KEYS` contract further. Worth it?
 - **Failed settle loses the cost:** resolved on 2026-12-06 with an in-memory retry queue, and on 2026-12-12 with the on-disk `settle_journal`. A call in flight when the process is killed is charged its estimate by the sweeper (2026-12-13).
 - **Cached prompt tokens:** resolved on 2026-12-13 with `cached_input`. Still open: providers that bill cache writes above the input price (Anthropic) or report caching in another usage shape.
 - **Bad identity header:** should the 400 also echo a (generated) run id?
-- **Lockfile:** dependencies use lower bounds only. Should we add pins or `uv.lock` for reproducible builds?
+- **Lockfile:** resolved in M5: `requirements.lock` (a pip constraints file) pins every runtime, dev and demo dependency, CI and the Dockerfile install with it, and a test checks it against `pyproject.toml`. `pyproject.toml` keeps lower bounds only.
 - **Starlette deprecation warning:** `starlette.testclient` with `httpx` is deprecated in favour of `httpx2`. It's harmless for now but needs watching.
 
 ## Measured numbers
