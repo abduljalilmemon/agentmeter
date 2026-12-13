@@ -10,7 +10,7 @@ import redis.asyncio as aredis
 
 import worker.alerts as alerts
 from app.config import Settings
-from app.events import DEAD_LETTER_KEY, STREAM_KEY
+from app.events import AUDIT_KEY, DEAD_LETTER_KEY, STREAM_KEY
 from tests.conftest import TEST_REDIS_URL, make_settings
 from tests.test_worker import BREAKER, HOOK, THRESHOLD, Hook
 from worker.alerts import AlertWorker, replay_dead
@@ -145,3 +145,14 @@ def test_replay_dead_needs_a_webhook(redis_db, cli, capsys: pytest.CaptureFixtur
     assert "webhook_url is not set" in capsys.readouterr().err
     assert cli(["list-dead", "--limit", "0"]) == 2
     assert redis_db.xlen(DEAD_LETTER_KEY) == 1
+
+
+def test_replay_dead_records_the_operator(redis_db, cli, monkeypatch) -> None:
+    dead(redis_db, THRESHOLD)
+    dead(redis_db, THRESHOLD)
+    assert cli(["replay-dead", "--operator", "carol", "--limit", "1"]) == 0
+    monkeypatch.setattr(alerts, "_os_user", lambda: "dave")  # the default
+    assert cli(["replay-dead"]) == 0
+    events = [f for _, f in redis_db.xrange(AUDIT_KEY)]
+    assert [(e["via"], e["operator"]) for e in events] == [("cli", "carol"), ("cli", "dave")]
+    assert all(e["client"] for e in events)  # the host it ran on

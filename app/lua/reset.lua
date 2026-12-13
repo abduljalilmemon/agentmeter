@@ -8,11 +8,11 @@
 -- KEYS[4]  tool-call history     am:tch:{run}
 -- KEYS[5]  legacy streak         am:tc:{run}
 -- KEYS[6]  report history        am:run:{run}:breaker
--- KEYS[7]  event stream          am:events
+-- KEYS[7]  audit stream          am:audit
 -- ARGV[1]  history entry (JSON), ARGV[2] history length, ARGV[3] its expiry (unix s)
--- ARGV[4]  stream MAXLEN (approximate)
+-- ARGV[4]  audit stream MAXLEN (approximate; 0: never trimmed)
 -- ARGV[5]  run id
--- ARGV[6..] audit field, value pairs for the event (via, token, client)
+-- ARGV[6..] audit field, value pairs for the event (via, operator, token, client)
 --
 -- Writes an admin_action event (action run_reset) with what the run looked like before,
 -- in the same atomic step as the reset. Returns {breaker fields (flat), steps}.
@@ -27,5 +27,9 @@ redis.call('EXPIREAT', KEYS[6], ARGV[3])
 local event = {'type', 'admin_action', 'action', 'run_reset', 'run', ARGV[5],
   'breaker_was', reason, 'steps_was', steps}
 for i = 6, #ARGV do event[#event + 1] = ARGV[i] end
-redis.call('XADD', KEYS[7], 'MAXLEN', '~', ARGV[4], '*', unpack(event))
+if ARGV[4] == '0' then
+  redis.call('XADD', KEYS[7], '*', unpack(event))
+else
+  redis.call('XADD', KEYS[7], 'MAXLEN', '~', ARGV[4], '*', unpack(event))
+end
 return {breaker, steps}

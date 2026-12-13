@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import hmac
 import logging
+import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,15 +14,15 @@ import redis.asyncio as redis
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pydantic import SecretStr
 
 from app import proxy
 from app.breaker import BreakerClient
 from app.budget import BudgetClient
 from app.call_scripts import CallScripts
 from app.chat import StreamHook, handle_chat, log_stream_result
-from app.config import Settings, load_settings
+from app.config import Credential, Settings, load_settings
 from app.estimate import encoding_for
+from app.events import AUDIT_KEY, decode
 from app.identity import RUN_ID_HEADER, IdentityError, is_valid_id, parse_identity
 from app.metrics import ProxyMetrics
 from app.pricing import PriceTable
@@ -104,9 +105,10 @@ def create_app(
         token) is required, as the metrics name agents and teams and show their spend."""
         cfg: Settings = request.app.state.settings
         if cfg.metrics_token is not None:
-            current = [cfg.metrics_token, cfg.admin_token]
-            previous = [cfg.metrics_token_previous, cfg.admin_token_previous]
-            if not _authorized(request, current, previous, "metrics"):
+            creds = [Credential("metrics", "current", cfg.metrics_token)]
+            if cfg.metrics_token_previous is not None:
+                creds.append(Credential("metrics", "previous", cfg.metrics_token_previous))
+            if not _authorized(request, [*creds, *cfg.admin_credentials()], "metrics"):
                 return _unauthorized("Invalid or missing metrics token")
         return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
@@ -130,7 +132,7 @@ def create_app(
         for the admin token and fetches GET /runs/{id} with it. 404 without an admin token
         configured (like the other admin routes), 400 for an invalid id."""
         cfg: Settings = request.app.state.settings
-        if cfg.admin_token is None:
+        if not cfg.admin_enabled:
             return JSONResponse({"detail": "Not Found"}, status_code=404)
         if not is_valid_id(run_id):
             return JSONResponse({"detail": "Invalid run id"}, status_code=400)
@@ -158,7 +160,7 @@ def create_app(
             log.exception("reset failed run_id=%s", run_id)
             return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
         log.warning(
-            "admin reset run_id=%s breaker_was=%s steps_was=%d token=%s client=%s",
+            "admin reset run_id=%s breaker_was=%s steps_was=%d by=%s token=%s client=%s",
             run_id,
             result.breaker,
             result.steps,
@@ -199,7 +201,7 @@ def create_app(
             log.exception("agent reset failed agent=%s", agent)
             return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
         log.warning(
-            "admin reset agent=%s breaker_was=%s runs_was=%d token=%s client=%s",
+            "admin reset agent=%s breaker_was=%s runs_was=%d by=%s token=%s client=%s",
             agent,
             result.breaker,
             result.runs,
@@ -208,6 +210,32 @@ def create_app(
         return JSONResponse(
             {"agent": agent, "reset": True, "breaker_was": result.breaker, "runs_was": result.runs}
         )
+
+    @app.get("/admin/audit")
+    async def get_audit(
+        request: Request, count: int = 100, before: str | None = None
+    ) -> JSONResponse:
+        """The audit trail (am:audit), newest first: ``count`` entries (1 to 1000), older
+        than the entry id ``before`` when paging. Reading it is not itself audited."""
+        if (denied := _admin_denied(request, None)) is not None:
+            return denied
+        if not 1 <= count <= AUDIT_PAGE_MAX:
+            return JSONResponse({"detail": f"count must be 1 to {AUDIT_PAGE_MAX}"}, status_code=400)
+        if before is not None and not _STREAM_ID.fullmatch(before):
+            return JSONResponse(
+                {"detail": "before must be a stream id like 1765000000000-0"}, status_code=400
+            )
+        newest = f"({before}" if before else "+"
+        try:
+            async with request.app.state.redis.pipeline(transaction=False) as pipe:
+                pipe.xrevrange(AUDIT_KEY, max=newest, min="-", count=count)
+                pipe.xlen(AUDIT_KEY)
+                rows, total = await pipe.execute()
+        except (redis.RedisError, OSError):
+            log.exception("audit read failed")
+            return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
+        entries = [{"id": _text(i), **decode(f)} for i, f in rows]
+        return JSONResponse({"entries": entries, "total": int(total)})
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
@@ -237,20 +265,28 @@ def create_app(
     return app
 
 
+AUDIT_PAGE_MAX = 1000
+_STREAM_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
+
+
+def _text(value: object) -> str:
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
 def _warm_tokenizers(models: list[str]) -> None:
     for model in models:
         encoding_for(model).encode("warm up")
 
 
-def _admin_denied(request: Request, name: str, what: str = "run") -> JSONResponse | None:
+def _admin_denied(request: Request, name: str | None, what: str = "run") -> JSONResponse | None:
     """Admin endpoint rules: 404 without a configured token, 401 for a wrong or missing
     bearer token, 400 for an invalid run id (or agent). None means it may proceed."""
     cfg: Settings = request.app.state.settings
-    if cfg.admin_token is None:
+    if not cfg.admin_enabled:
         return JSONResponse({"detail": "Not Found"}, status_code=404)
-    if not _authorized(request, [cfg.admin_token], [cfg.admin_token_previous], "admin"):
+    if not _authorized(request, cfg.admin_credentials(), "admin"):
         return _unauthorized("Invalid or missing admin token")
-    if not is_valid_id(name):
+    if name is not None and not is_valid_id(name):
         return JSONResponse({"detail": f"Invalid {what} id"}, status_code=400)
     return None
 
@@ -259,35 +295,32 @@ def _unauthorized(detail: str) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
 
 
-def _authorized(
-    request: Request,
-    current: list[SecretStr | None],
-    previous: list[SecretStr | None],
-    scope: str,
-) -> bool:
-    """Whether the bearer token is one of ``current`` or (while it's being rotated out)
-    ``previous``. A previous token's use is counted, so an operator can see when clients
-    have moved to the new one and the old one can be removed."""
-    if any(t and _bearer_matches(request, t.get_secret_value()) for t in current):
-        request.state.am_token = "current"
-        return True
-    if any(t and _bearer_matches(request, t.get_secret_value()) for t in previous):
-        request.app.state.metrics.previous_token.labels(scope).inc()
-        request.state.am_token = "previous"
-        return True
+def _authorized(request: Request, creds: list[Credential], scope: str) -> bool:
+    """Whether the bearer token is one of ``creds``. Its operator and kind are kept on
+    the request for the audit trail. A token being rotated out (``previous``) is counted,
+    so it's visible when clients have moved to the new one and the old can be removed."""
+    for cred in creds:
+        if _bearer_matches(request, cred.secret.get_secret_value()):
+            request.state.am_operator = cred.operator
+            request.state.am_token = cred.kind
+            if cred.kind == "previous":
+                request.app.state.metrics.previous_token.labels(scope).inc()
+            return True
     return False
 
 
-def _who(request: Request) -> tuple[str, str]:
+def _who(request: Request) -> tuple[str, str, str]:
     audit = _audit(request)
-    return audit["token"], audit["client"]
+    return audit["operator"], audit["token"], audit["client"]
 
 
 def _audit(request: Request) -> dict[str, str]:
-    """Who asked for an admin action, for its ``admin_action`` event: the API, which
-    token (``current`` or ``previous``, during a rotation) and the client address."""
+    """Who asked for an admin action, for its ``admin_action`` event: the API, the
+    operator whose token it was, which of their tokens (``current`` or ``previous``,
+    during a rotation) and the client address."""
     return {
         "via": "http",
+        "operator": getattr(request.state, "am_operator", ""),
         "token": getattr(request.state, "am_token", ""),
         "client": request.client.host if request.client else "",
     }

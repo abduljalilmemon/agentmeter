@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import os
 import socket
@@ -49,6 +50,7 @@ from app.events import (
     ADMIN_ACTION,
     ALERT_TYPES,
     ALERTS_GROUP,
+    AUDIT_KEY,
     DEAD_LETTER_KEY,
     STREAM_KEY,
     alert_text,
@@ -263,8 +265,17 @@ async def replay_dead(
             "remaining": result.remaining,
             **(audit or {}),
         }
-        await client.xadd(STREAM_KEY, event, maxlen=settings.events.stream_maxlen, approximate=True)
+        await add_audit(client, settings, event)
     return result
+
+
+async def add_audit(client: redis.Redis, settings: Settings, event: Mapping[str, Any]) -> None:
+    """XADD an admin_action event to am:audit, trimmed to events.audit_maxlen (0: never)."""
+    maxlen = settings.events.audit_maxlen
+    if maxlen:
+        await client.xadd(AUDIT_KEY, dict(event), maxlen=maxlen, approximate=True)
+    else:
+        await client.xadd(AUDIT_KEY, dict(event))
 
 
 def _s(value: Any) -> str:
@@ -288,7 +299,19 @@ def _parser() -> argparse.ArgumentParser:
         "--id", dest="ids", action="append", metavar="ID", help="am:alerts:dead id (repeatable)"
     )
     replay.add_argument("--limit", type=int, default=REPLAY_LIMIT)
+    replay.add_argument(
+        "--operator",
+        default=_os_user(),
+        help="who is replaying, for the audit trail (default: the OS user)",
+    )
     return parser
+
+
+def _os_user() -> str:
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError):  # no login name (a container without a passwd entry)
+        return ""
 
 
 async def dead_letter_command(args: argparse.Namespace, settings: Settings) -> int:
@@ -311,7 +334,7 @@ async def dead_letter_command(args: argparse.Namespace, settings: Settings) -> i
             return 2
         timeout = settings.alerts.webhook_timeout_seconds
         async with httpx.AsyncClient(timeout=timeout) as http:
-            audit = {"via": "cli", "client": socket.gethostname()}
+            audit = {"via": "cli", "operator": args.operator, "client": socket.gethostname()}
             result = await replay_dead(client, settings, http, args.ids, args.limit, audit)
         for dead_id in result.missing:
             print(f"{dead_id}: not in {DEAD_LETTER_KEY}", file=sys.stderr)

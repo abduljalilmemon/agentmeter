@@ -52,7 +52,7 @@ import redis.asyncio as redis
 
 from app.budget import run_key
 from app.config import LoopLimits, Settings
-from app.events import STREAM_KEY
+from app.events import AUDIT_KEY, STREAM_KEY
 from app.lua_source import compose
 
 _INT_FIELDS = frozenset({"steps", "opened_ms"})
@@ -337,7 +337,7 @@ class BreakerClient:
             tool_calls_key(run_id),
             legacy_tool_calls_key(run_id),
             history_key(run_id),
-            STREAM_KEY,
+            AUDIT_KEY,
         ]
         # The report's breaker history keeps the reset too (beyond the spec: who reads
         # the history should see why an open breaker is closed again).
@@ -346,7 +346,7 @@ class BreakerClient:
             entry,
             HISTORY_LEN,
             self._expire_at(),
-            self._settings.events.stream_maxlen,
+            self._settings.events.audit_maxlen,
             run_id,
             *_pairs(audit),
         ]
@@ -362,8 +362,8 @@ class BreakerClient:
         """Close the agent's breaker and forget its stopped runs. Each run's own breaker
         is left as it is: reset those one by one. Writes an ``admin_action`` event, like
         ``reset``."""
-        keys = [agent_breaker_key(agent), agent_trips_key(agent), STREAM_KEY]
-        args = [self._settings.events.stream_maxlen, agent, *_pairs(audit)]
+        keys = [agent_breaker_key(agent), agent_trips_key(agent), AUDIT_KEY]
+        args = [self._settings.events.audit_maxlen, agent, *_pairs(audit)]
         breaker, runs = await self._agent_reset(keys=keys, args=args)
         fields: dict[str, str | int] = _hash(breaker)
         for name in ("runs", "opened_ms"):

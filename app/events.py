@@ -41,12 +41,13 @@ from typing import Any
 STREAM_KEY = "am:events"
 ALERTS_GROUP = "am:alerts"
 DEAD_LETTER_KEY = "am:alerts:dead"
+AUDIT_KEY = "am:audit"  # admin_action events, capped by events.audit_maxlen (0: never)
 
 CALL_SETTLED = "call_settled"
 THRESHOLD_CROSSED = "threshold_crossed"
 THRESHOLD_COMMITTED = "threshold_committed"
 BREAKER_OPEN = "breaker_open"
-ADMIN_ACTION = "admin_action"  # audit: run_reset, agent_reset, alerts_replayed (not posted)
+ADMIN_ACTION = "admin_action"  # in am:audit: run_reset, agent_reset, alerts_replayed
 ALERT_TYPES = frozenset({THRESHOLD_CROSSED, THRESHOLD_COMMITTED, BREAKER_OPEN})
 
 BPS = 10_000

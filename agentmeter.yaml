@@ -28,6 +28,8 @@ loop:
 # admin_token: set AGENTMETER_ADMIN_TOKEN to enable POST /admin/runs/{id}/reset and GET /runs/{id}
 # metrics_token: set AGENTMETER_METRICS_TOKEN to require a bearer token on GET /metrics
 # admin_token_previous / metrics_token_previous: the old token, still accepted while rotating
+# admin_tokens: one token per operator, named in the audit trail (GET /admin/audit), e.g.
+#   {alice: ${ALICE_TOKEN}, deploy-bot: {token: ${DEPLOY_TOKEN}, previous: ${DEPLOY_OLD}}}
 # settle_journal: a local file that keeps failed settles across restarts (one per replica)
 log_level: INFO     # DEBUG adds one "settled" line per call; or AGENTMETER_LOG_LEVEL
 alerts:
@@ -37,3 +39,4 @@ alerts:
   retry_idle_seconds: 30         # a failed post is retried after being pending this long
 events:
   stream_maxlen: 100000          # am:events, XADD MAXLEN ~
+  audit_maxlen: 100000           # am:audit, the admin audit trail (0: never trimmed)

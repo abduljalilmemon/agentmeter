@@ -136,7 +136,7 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 | `threshold_committed` | `reserve.lua` | The early warning (`alerts.committed_thresholds`): like `threshold_crossed`, with `committed` (spent plus money held by calls in progress) instead of `spent`. |
 | `breaker_open` | `gate.lua`, `toolcall.lua`, `probe.lua` | `run`, `agent`, `team`, `reason`, `source`, `spent`, and `steps` (request repeats or step cap: the run's step count) or `count` and `cycle` (response side: repetitions of a tool-call cycle). `probe: 1` when a half-open probe reopened it. |
 | `breaker_closed` | `probe.lua` | `run`, `agent`, `team`, `how` (`probe`), `spent`: a half-open probe closed the breaker. Not posted as an alert. |
-| `admin_action` | `reset.lua`, `agentreset.lua`, `replay-dead` | The audit trail (see [Admin](#admin)): `action` (`run_reset`, `agent_reset`, `alerts_replayed`), the target (`run` or `agent`), the state before (`breaker_was` and `steps_was` or `runs_was`; for a replay the `replayed` and `failed` dead-letter ids and `remaining`), and who: `via` (`http` or `cli`), `token` (`current` or `previous`) and `client` (the caller's address, or the host the command ran on). Not posted as an alert. |
+| `admin_action` | `reset.lua`, `agentreset.lua`, `replay-dead` | Written to its own stream, `am:audit`, not `am:events` (see [Admin](#admin)): `action` (`run_reset`, `agent_reset`, `alerts_replayed`), the target (`run` or `agent`), the state before (`breaker_was` and `steps_was` or `runs_was`; for a replay the `replayed` and `failed` dead-letter ids and `remaining`), and who: `via` (`http` or `cli`), `operator` (whose token it was, or the `--operator` of a replay), `token` (`current` or `previous`) and `client` (the caller's address, or the host the command ran on). Not posted as an alert. |
 
 All values are strings: money in integer micro-USD, thresholds in integer basis points. The stream is capped with `XADD MAXLEN ~ events.stream_maxlen`.
 
@@ -245,11 +245,26 @@ The reset closes the run's breaker and clears its step count, request fingerprin
 
 The endpoint is enabled only when `admin_token` is set (for example with `AGENTMETER_ADMIN_TOKEN`). Without one it returns 404. A missing or wrong bearer token gives 401.
 
-**Audit trail.** Every admin action (a run reset, an agent reset, a dead-letter replay) writes an `admin_action` event to `am:events`, in the same atomic step as the change: what was done, to which run or agent, what it looked like before, which token was used (`current`, or `previous` during a rotation) and the client address. Refused requests and reads write nothing. The stream is capped by `events.stream_maxlen`, so copy the events elsewhere if you need to keep them longer:
+**Audit trail.** Every admin action (a run reset, an agent reset, a dead-letter replay) writes an `admin_action` event to its own stream, `am:audit`, in the same atomic step as the change: what was done, to which run or agent, what it looked like before, who asked (the `operator` whose token it was), which of their tokens (`current`, or `previous` during a rotation) and the client address. Refused requests and reads write nothing. Traffic never pushes it out: it has its own cap, `events.audit_maxlen` (100,000 entries; `0` keeps everything). Read it newest first:
 
 ```bash
-redis-cli XRANGE am:events - + | grep -A 20 admin_action
+curl "localhost:8080/admin/audit?count=50" -H "Authorization: Bearer $AGENTMETER_ADMIN_TOKEN"
+# {"entries": [{"id": "1765700000000-0", "type": "admin_action", "action": "run_reset", "run": "ticket-4711",
+#   "breaker_was": "loop", "steps_was": "4", "via": "http", "operator": "alice", "token": "current", "client": "10.0.0.7"}, ...],
+#  "total": 132}
 ```
+
+`count` is 1 to 1000 (default 100). For the next page, pass the last entry's id as `before`.
+
+**Operators.** Give each person or system its own token with `admin_tokens`, so the trail says who acted:
+
+```yaml
+admin_tokens:
+  alice: ${ALICE_TOKEN}
+  deploy-bot: {token: ${DEPLOY_TOKEN}, previous: ${DEPLOY_TOKEN_OLD}}
+```
+
+Each is a name (letters, digits, `.`, `_`, `-`; up to 64) and a token, or `{token, previous}` while that token is being rotated. An entry whose token is empty is ignored, so an unset variable disables that operator. Every token must be different. `admin_token` still works and is recorded as the operator `admin`. Any operator token also opens `/metrics`. From the environment: `AGENTMETER_ADMIN_TOKENS__ALICE=...`, or `AGENTMETER_ADMIN_TOKENS__ALICE__TOKEN` and `__PREVIOUS`.
 
 The client address is the TCP peer, so behind a load balancer it's the balancer's address.
 
@@ -259,7 +274,7 @@ The client address is the TCP peer, so behind a load balancer it's the balancer'
 2. Give clients the new token. `am_auth_previous_token_total{scope="admin"}` counts requests that still use the old one.
 3. Once it stops growing, remove `admin_token_previous` and restart again. The old token now gets 401.
 
-`metrics_token` rotates the same way with `metrics_token_previous` (`scope="metrics"`).
+An operator rotates the same way with `previous` in their `admin_tokens` entry; the trail shows `token: previous` for requests that still use the old one. `metrics_token` rotates with `metrics_token_previous` (`scope="metrics"`).
 
 The agent breaker has its own pair, with the same access rules:
 
@@ -336,6 +351,7 @@ events:
 | `loop.agents.<name>` | none | Overrides of `repeat_threshold`, `step_cap`, `consecutive_tool_calls`, `max_cycle`, `cooldown_seconds` and `agent_breaker_runs` for one agent. |
 | `log_level` | `INFO` | Log level of the proxy and the alert worker: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (any case). `DEBUG` adds one `settled` line per call. |
 | `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`, `GET /runs/{id}` and the run page. Unset or empty disables them (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
+| `admin_tokens.<operator>` | none | A named admin token, `token` or `{token, previous}`: the audit trail records the operator. See [Admin](#admin). |
 | `admin_token_previous` | unset | For rotation: the token being replaced, accepted next to `admin_token` until removed. Needs `admin_token`. See [Rotating a token](#rotating-a-token). |
 | `settle_journal` | unset | A file on local disk that keeps failed settles across a restart; replayed at the next start. One file per replica, never shared. Unset: failed settles are retried from memory only. |
 | `metrics_token` | unset | Bearer token for `GET /metrics` (the admin token is accepted too). Unset or empty: `/metrics` is open. Prefer `AGENTMETER_METRICS_TOKEN`. |
@@ -347,6 +363,7 @@ events:
 | `alerts.webhook_timeout_seconds` | `10` | httpx timeout for one webhook post. |
 | `alerts.max_attempts` | `10` | Deliveries after which a failing alert is dead-lettered to `am:alerts:dead` and acknowledged. |
 | `events.stream_maxlen` | `100000` | Approximate length cap of `am:events` (`XADD MAXLEN ~`). |
+| `events.audit_maxlen` | `100000` | Approximate length cap of the audit trail, `am:audit`. `0`: never trimmed. |
 | `worker_metrics_port` | `9101` | Port of the alert worker's `/metrics`. |
 
 **Image formulas.** With `image: {base, tile}`, detail `low` costs `base`. Otherwise the image is scaled down to fit 2048×2048, then its short side down to 768, and costs `base + tile ×` the number of 512 px squares that cover it: at most 8. With `image: {multiplier, max_patches}`, an image costs `ceil(patches × multiplier)`, where `patches` is the number of 32 px squares that cover the original size, capped at `max_patches`; resizing only removes patches, so this never under-counts. When the size is unknown, the largest value is used.
@@ -396,6 +413,7 @@ Budget state in Redis (all values integer micro-USD):
 | `am:alert:{level}:{id}:{bp}` | one-shot flag of a threshold that has fired; expires with its budget key |
 | `am:events` | the event stream (consumer group `am:alerts`) |
 | `am:alerts:dead` | alerts that failed `alerts.max_attempts` times |
+| `am:audit` | `admin_action` events (the audit trail), capped by `events.audit_maxlen` |
 | `am:run:{run_id}:stats` | the run report's totals: `calls`, tokens, `cost_micro`, `estimate_micro`, `agent`, `team`; expires with the run |
 | `am:run:{run_id}:breaker` | the run's last 20 breaker events (JSON); expires with the run |
 

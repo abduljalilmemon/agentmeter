@@ -251,6 +251,38 @@ class AlertsConfig(_Model):
 class EventsConfig(_Model):
     # am:events is trimmed with XADD MAXLEN ~ (approximate: Redis trims whole nodes).
     stream_maxlen: int = Field(default=100_000, ge=1)
+    # am:audit (admin_action events) is trimmed separately, so traffic never pushes the
+    # audit trail out. 0: never trimmed.
+    audit_maxlen: int = Field(default=100_000, ge=0)
+
+
+_OPERATOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+LEGACY_OPERATOR = "admin"  # the operator name of the single admin_token
+
+
+class OperatorToken(_Model):
+    """One operator's admin token, and while it's being rotated, the one it replaces.
+    In YAML a plain string is the token."""
+
+    token: SecretStr
+    previous: SecretStr | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shorthand(cls, v: Any) -> Any:
+        return {"token": v} if isinstance(v, str | SecretStr) else v
+
+    @field_validator("previous", mode="before")
+    @classmethod
+    def _empty_is_none(cls, v: Any) -> Any:
+        return None if isinstance(v, str) and not v.strip() else v
+
+
+@dataclass(frozen=True, slots=True)
+class Credential:
+    operator: str  # who: an admin_tokens name, or "admin" for admin_token
+    kind: str  # "current" or "previous" (being rotated out)
+    secret: SecretStr
 
 
 class Settings(BaseSettings):
@@ -291,6 +323,10 @@ class Settings(BaseSettings):
     # its current token set.
     admin_token_previous: SecretStr | None = None
     metrics_token_previous: SecretStr | None = None
+    # Named admin tokens, one per operator, so the audit trail says who acted:
+    # {alice: "<token>"} or {alice: {token: "<new>", previous: "<old>"}}. An entry with
+    # an empty token is ignored. admin_token still works, as the operator "admin".
+    admin_tokens: dict[str, OperatorToken] = Field(default_factory=dict)
     # A run's budget key lives this long after its last reserve.
     run_ttl_seconds: int = Field(default=7 * 86_400, gt=0)
     # An unsettled reservation is released by the sweeper this long after its last
@@ -337,6 +373,59 @@ class Settings(BaseSettings):
     @classmethod
     def _empty_token_is_none(cls, v: Any) -> Any:
         return None if v is None or (isinstance(v, str) and not v.strip()) else v
+
+    @field_validator("admin_tokens", mode="before")
+    @classmethod
+    def _drop_empty_operators(cls, v: Any) -> Any:
+        if not isinstance(v, dict):
+            return v
+
+        def empty(entry: Any) -> bool:
+            token = entry.get("token") if isinstance(entry, dict) else entry
+            return token is None or (isinstance(token, str) and not token.strip())
+
+        return {name: entry for name, entry in v.items() if not empty(entry)}
+
+    @field_validator("admin_tokens")
+    @classmethod
+    def _operator_names(cls, v: dict[str, OperatorToken]) -> dict[str, OperatorToken]:
+        for name in v:
+            if not _OPERATOR_RE.fullmatch(name):
+                raise ValueError(
+                    f"admin_tokens: operator name {name!r} must match {_OPERATOR_RE.pattern}"
+                )
+        return v
+
+    @property
+    def admin_enabled(self) -> bool:
+        return self.admin_token is not None or bool(self.admin_tokens)
+
+    def admin_credentials(self) -> list[Credential]:
+        """Every admin token, with its operator and whether it's being rotated out."""
+        creds = [
+            Credential(LEGACY_OPERATOR, kind, secret)
+            for kind, secret in (
+                ("current", self.admin_token),
+                ("previous", self.admin_token_previous),
+            )
+            if secret is not None
+        ]
+        for name, entry in self.admin_tokens.items():
+            creds.append(Credential(name, "current", entry.token))
+            if entry.previous is not None:
+                creds.append(Credential(name, "previous", entry.previous))
+        return creds
+
+    @model_validator(mode="after")
+    def _distinct_admin_tokens(self) -> Settings:
+        if self.admin_token is not None and LEGACY_OPERATOR in self.admin_tokens:
+            raise ValueError(
+                f"admin_tokens: {LEGACY_OPERATOR!r} is the name of admin_token; choose another"
+            )
+        values = [c.secret.get_secret_value() for c in self.admin_credentials()]
+        if len(set(values)) != len(values):
+            raise ValueError("two admin tokens are the same: each must be distinct")
+        return self
 
     @model_validator(mode="after")
     def _reservation_outlives_calls(self) -> Settings:
