@@ -94,7 +94,9 @@ async def test_after_the_cool_down_one_call_is_the_probe(c: Clients, redis_db) -
     age(redis_db, "r1", COOLDOWN)
     probe = await c.call("new-req")
     assert isinstance(probe, Reservation) and probe.probe
-    assert redis_db.hget(breaker_key("r1"), "probe_ms") == probe.probe
+    assert probe.probe == probe.id  # the marker is the call's reservation id
+    assert redis_db.hget(breaker_key("r1"), "probe_id") == probe.probe
+    assert redis_db.hexists(breaker_key("r1"), "probe_ms")
     # Others wait while the probe is out, whatever they send.
     for fp in ("another", None):
         waiting = await c.call(fp)
@@ -141,7 +143,7 @@ async def test_a_probe_repeating_the_tool_call_loop_reopens(c: Clients, redis_db
     finished = await c.scripts.finish(probe, 1, check_tool_call=True, tool_call="t", completed=True)
     assert finished.probe is ProbeResult.REOPENED and finished.tool_calls == 4
     breaker = redis_db.hgetall(breaker_key("r1"))
-    assert breaker["reason"] == "loop" and "probe_ms" not in breaker
+    assert breaker["reason"] == "loop" and not {"probe_ms", "probe_id"} & breaker.keys()
     refused = await c.call("req-4")
     assert not refused.allowed and refused.retry_after_ms > (COOLDOWN - 5) * 1000
     reopened = [
@@ -158,6 +160,7 @@ async def test_a_failed_probe_lets_the_next_call_probe(c: Clients, redis_db) -> 
     assert finished.probe is ProbeResult.RELEASED
     assert redis_db.hget(breaker_key("r1"), "reason") == "loop"
     assert not redis_db.hexists(breaker_key("r1"), "probe_ms")
+    assert not redis_db.hexists(breaker_key("r1"), "probe_id")
     second = await c.call("new-req-2")
     assert isinstance(second, Reservation) and second.probe
 
@@ -171,7 +174,7 @@ async def test_a_probe_that_outlives_its_lease_is_replaced(c: Clients, redis_db)
     assert isinstance(fresh, Reservation) and fresh.probe and fresh.probe != slow.probe
     late = await c.scripts.finish(slow, 1, completed=True)
     assert late.probe is ProbeResult.STALE  # the newer probe decides
-    assert redis_db.hget(breaker_key("r1"), "probe_ms") == fresh.probe
+    assert redis_db.hget(breaker_key("r1"), "probe_id") == fresh.probe
 
 
 async def test_a_reset_during_the_probe_wins(c: Clients, redis_db) -> None:
@@ -190,7 +193,7 @@ async def test_a_probe_the_budget_refuses_is_released(c: Clients, redis_db) -> N
     spent = redis_db.hget(run_key("r1"), "spent")
     redis_db.hset(run_key("r1"), "spent", limit)  # nothing more fits
     assert isinstance(await c.call("new-req"), Rejection)
-    assert not redis_db.hexists(breaker_key("r1"), "probe_ms")  # never forwarded
+    assert not redis_db.hexists(breaker_key("r1"), "probe_id")  # never forwarded
     redis_db.hset(run_key("r1"), "spent", spent)
     probe = await c.call("new-req-2")
     assert isinstance(probe, Reservation) and probe.probe

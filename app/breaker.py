@@ -4,7 +4,7 @@ Keys (all expire with the run's budget key, ``now + run_ttl_seconds``):
 
     am:brk:{run_id}     the breaker: present = OPEN. Fields: reason (loop | step_cap),
                         source (request_repeats | response_tool_calls | step_cap),
-                        steps, opened_ms, and probe_ms while HALF-OPEN
+                        steps, opened_ms, and probe_ms + probe_id while HALF-OPEN
     am:steps:{run_id}   calls that passed the breaker check (step_cap + 1 opens it)
     am:fp:{run_id}      hash: request fingerprint -> times seen (repeat_threshold opens)
     am:tch:{run_id}     the run's last response tool-call fingerprints (a list, newest
@@ -43,6 +43,7 @@ from __future__ import annotations
 import enum
 import json
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -169,8 +170,13 @@ class BreakerClient:
         agent: str | None,
         fingerprint: str | None,
         team: str | None = None,
+        call_id: str | None = None,
     ) -> tuple[list[str], list[int | str]]:
-        """gate.lua's keys and args (also used by admit.lua, app/call_scripts.py)."""
+        """gate.lua's keys and args (also used by admit.lua, app/call_scripts.py).
+
+        ``call_id`` becomes the probe's marker if the call is a half-open probe: the
+        reservation id when there is one, otherwise a fresh random id.
+        """
         limits = self.limits(agent)
         keys = [
             breaker_key(run_id),
@@ -193,6 +199,7 @@ class BreakerClient:
             limits.cooldown_seconds * 1000,
             self.probe_lease_ms,
             *self._agent_args(limits),
+            call_id or uuid.uuid4().hex,
         ]
         return keys, args
 

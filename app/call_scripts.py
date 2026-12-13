@@ -62,10 +62,10 @@ class CallScripts:
         ``Rejection``, or the ``Reservation`` (with ``probe`` set when the call is a
         half-open breaker's probe).
         """
-        gate_keys, gate_args = self._breaker.gate_call(
-            identity.run_id, identity.agent, fingerprint, identity.team
-        )
         reservation, resv_keys, resv_args = self._budget.reserve_call(identity, estimate, now)
+        gate_keys, gate_args = self._breaker.gate_call(
+            identity.run_id, identity.agent, fingerprint, identity.team, reservation.id
+        )
         reply = await self._admit(
             keys=[*gate_keys, *resv_keys],
             args=[len(gate_keys), len(gate_args), *gate_args, *resv_args],

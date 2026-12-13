@@ -2,7 +2,7 @@
 -- Runs once per request, before reserve.lua. A refused call reserves nothing.
 --
 -- KEYS[1]  breaker      am:brk:{run}    hash; present = OPEN (reason, source, steps,
---                                       opened_ms; probe_ms while HALF-OPEN)
+--                                       opened_ms; probe_ms and probe_id while HALF-OPEN)
 -- KEYS[2]  step count   am:steps:{run}  integer
 -- KEYS[3]  fingerprints am:fp:{run}     hash: fingerprint -> times seen
 -- KEYS[4]  run budget   am:b:run:{run}  read only (spent, for the 429 body)
@@ -21,10 +21,13 @@
 -- ARGV[10] probe lease, ms: while a probe is out, other calls are refused for at most
 --          this long (then a new probe may go; the old one can't finish the job)
 -- ARGV[11..13]  agent breaker: runs, window ms, open ms (agenttrip.lua; runs 0 = off)
+-- ARGV[14] this call's id (its reservation id): the probe's marker if it becomes one.
+--          Unique per call, unlike a timestamp: two probes in the same millisecond
+--          must not be taken for each other.
 --
 -- Returns
 --   {1, steps, repeats, probe}                         allowed; probe = the probe's
---                                                      marker (its probe_ms), or ""
+--                                                      marker (ARGV[14]), or ""
 --   {0, reason, spent, steps, repeats, new, retry_ms, agent_opened}
 --        refused; new = 1 if this call opened the run's breaker; retry_ms = when a call
 --        may go again, or -1 (admin reset only); agent_opened = 1 if that opening also
@@ -59,7 +62,7 @@ end
 
 local function open(reason, source, steps)
   local now = now_ms()
-  redis.call('DEL', brk_key)  -- a probe that reopens it: no probe_ms left behind
+  redis.call('DEL', brk_key)  -- a probe that reopens it: no probe fields left behind
   redis.call('HSET', brk_key, 'reason', reason, 'source', source, 'steps', steps,
     'opened_ms', string.format('%.0f', now))
   redis.call('EXPIREAT', brk_key, expire_at)
@@ -111,9 +114,10 @@ if reason then
     return {0, reason, spent(), steps, 0, 0, wait, 0}
   end
   -- Cooled down (or the last probe's lease ran out): this call is the probe.
-  probe = string.format('%.0f', now)
-  redis.call('HSET', brk_key, 'probe_ms', probe)
-  redis.call('RPUSH', history, cjson.encode({event = 'half_open', at_ms = probe}))
+  probe = ARGV[14]
+  redis.call('HSET', brk_key, 'probe_ms', string.format('%.0f', now), 'probe_id', probe)
+  redis.call('RPUSH', history, cjson.encode({event = 'half_open',
+    at_ms = string.format('%.0f', now)}))
   redis.call('LTRIM', history, -20, -1)
   redis.call('EXPIREAT', history, expire_at)
 end

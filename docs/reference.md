@@ -361,7 +361,7 @@ Budget state in Redis (all values integer micro-USD):
 | `am:b:team:{team}:{YYYYMM}` | the same fields, per UTC month |
 | `am:r:{id}` | one in-flight reservation: `amount` and its level keys (a short-lived `settled` tombstone after settle) |
 | `am:resv` | sorted set of in-flight reservation ids, scored by expiry in Unix ms from Redis `TIME` |
-| `am:brk:{run_id}` | the run's breaker; present means OPEN: `reason`, `source`, `steps`, `opened_ms`, and `probe_ms` while a half-open probe is out |
+| `am:brk:{run_id}` | the run's breaker; present means OPEN: `reason`, `source`, `steps`, `opened_ms`, and while a half-open probe is out, `probe_ms` (when it went) and `probe_id` (its reservation id) |
 | `am:steps:{run_id}` | the run's step count |
 | `am:agbrk:{agent}` | the agent's breaker; present means OPEN: `reason` (`runs_stopped`), `runs`, `opened_ms`, `last_run`. Expires after `open_seconds`. |
 | `am:agtrips:{agent}` | sorted set: run id → when its breaker last opened (ms), trimmed to `window_seconds` |

@@ -6,7 +6,7 @@
 -- KEYS[3]  run budget am:b:run:{run}  read only (spent, for the event)
 -- KEYS[4]  events     am:run:{run}:breaker  list of breaker events (last 20)
 -- KEYS[5], KEYS[6]  agent breaker and agent trips (agenttrip.lua)
--- ARGV[1]  the probe's marker (the probe_ms gate.lua returned)
+-- ARGV[1]  the probe's marker (the probe_id gate.lua returned: its reservation id)
 -- ARGV[2]  "1" = the call completed (a whole response), "0" = it failed or was cut
 -- ARGV[3]  absolute expiry, unix seconds (the run key's)
 -- ARGV[4]  stream MAXLEN (approximate)
@@ -30,7 +30,7 @@ local expire_at, maxlen = ARGV[3], ARGV[4]
 local run_id, agent, team = ARGV[5], ARGV[6], ARGV[7]
 local count, k = tonumber(ARGV[11]), tonumber(ARGV[12])
 
-if redis.call('HGET', brk_key, 'probe_ms') ~= marker then
+if redis.call('HGET', brk_key, 'probe_id') ~= marker then
   return {0, 0}
 end
 
@@ -76,6 +76,6 @@ if completed then
   return {1, 0}
 end
 
-redis.call('HDEL', brk_key, 'probe_ms')
+redis.call('HDEL', brk_key, 'probe_ms', 'probe_id')
 record({event = 'probe_failed', at_ms = now})
 return {3, 0}
