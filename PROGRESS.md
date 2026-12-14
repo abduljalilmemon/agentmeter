@@ -194,6 +194,12 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - `am_auth_token_expiry_timestamp_seconds{operator,token}` exports every expiry, for an alert before it runs out, and startup logs a warning for tokens expired or expiring within 7 days. `admin_token` and `metrics_token` have no expiry (operator tokens are the way to get one).
   - Tests: `tests/test_token_expiry.py` (15). 9 mutations; 8 fail a test. The survivor (dropping UTC when a date is turned into a time) is equivalent: the next validator makes a naive time UTC anyway.
   - No new dependencies.
+- Admin console (2026-12-14). Goes past the PLAN non-goal "no UI beyond a minimal run report page", at the user's request; PLAN.md updated.
+  - **`GET /admin/console`**: a static page like the run report (no data in it, CSP by hash, token in the tab's `sessionStorage`, shared with the run report page). Agents with their breaker and a Reset button, a lookup for agents not in the config, the audit trail with paging ("Load older"), a run lookup, who the token belongs to, a warning when it expires within 7 days. Read-only tokens get no Reset buttons. Auto-refresh every 10 s. Narrow screens scroll the audit table.
+  - Two reads it needs: **`GET /admin/whoami`** (operator, token kind, scope, expiry) and **`GET /admin/agents`** (agents from `budgets.agents` and `loop.agents`, sorted, with the breaker and `runs_to_open` for that agent). Both admin-authenticated, read-only tokens allowed.
+  - The run report page links to the console and says when Reset was refused to a read-only token. `report_page.page()` takes the file name.
+  - Tests: `tests/test_admin_console.py` (11: routes, CSP, endpoints, the page's helpers in node, and a parse of the whole script). 9 mutations each fail a test. Checked in headless Chrome: light, dark, 520 px wide, admin and read-only tokens (`docs/admin-console.png`).
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

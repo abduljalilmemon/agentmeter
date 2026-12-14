@@ -29,7 +29,7 @@ Existing gateways (LiteLLM, Portkey, cloud AI gateways) already handle budgets p
 - A reproducible demo that shows a runaway agent being stopped
 **Non-goals (v1)**
 - Not a full LLM gateway: no model routing, no caching, no key vault. You can put LiteLLM *behind* AgentMeter if you need those.
-- No UI beyond a minimal run report page
+- No UI beyond a minimal run report page and an admin console (agent breakers, the audit trail, a run lookup; added after v1 on 2026-12-14)
 - No multi-tenant auth beyond a static admin token
 ## 3. How it works
  

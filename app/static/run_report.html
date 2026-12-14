@@ -59,6 +59,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
 .link { background: none; border: none; padding: 0; color: var(--accent); }
 .link:hover { text-decoration: underline; }
+.brand a { color: var(--accent); text-decoration: none; }
+.brand a:hover { text-decoration: underline; }
 
 /* Sign-in */
 #login { max-width: 420px; margin: 48px auto; }
@@ -144,7 +146,7 @@ tr:last-child td { border-bottom: none; }
 </head>
 <body>
 <header class="top">
-  <div class="brand">AgentMeter <span>· Run report</span></div>
+  <div class="brand">AgentMeter <span>· Run report · <a href="/admin/console">Admin console</a></span></div>
   <div class="toolbar" id="toolbar" hidden>
     <label class="check"><input type="checkbox" id="auto"> Auto-refresh</label>
     <button type="button" id="refresh">Refresh</button>
@@ -458,6 +460,7 @@ async function resetBreaker() {
   try {
     const resp = await api("/admin/runs/" + encodeURIComponent(runId) + "/reset", { method: "POST" });
     if (resp.status === 401) { sessionStorage.removeItem(TOKEN_KEY); askToken("That token was rejected."); return; }
+    if (resp.status === 403) { toast("Your token is read-only: it can't reset breakers"); return; }
     toast(resp.ok ? "Breaker reset" : "Reset failed: HTTP " + resp.status);
   } catch (e) {
     toast("Reset failed: the proxy can't be reached");

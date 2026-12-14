@@ -166,6 +166,10 @@ A refused call gets HTTP status **429** with a normal OpenAI-style error, so the
 
   ![Run report page for a run stopped by the loop breaker](docs/run-report.png)
 
+- **Admin console:** open `http://localhost:8080/admin/console`. It lists your agents and whether each one is stopped (with a reset button), shows who reset what and when, and opens any run's report. A read-only token sees everything but can't reset.
+
+  ![Admin console with one stopped agent and the audit trail](docs/admin-console.png)
+
 - **Alerts:** set `alerts.webhook_url` to a Slack webhook. You get one message when a budget passes 50%, 75% and 90%, and one when a run is stopped. Each warning is sent only once.
 - **Charts:** every copy of AgentMeter serves numbers at `/metrics` (set `metrics_token` to require a password for them), and `docker compose up` also starts Prometheus on [localhost:9090](http://localhost:9090).
 

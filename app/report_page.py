@@ -1,7 +1,8 @@
-"""GET /runs/{id}/view: the run report as a page (PLAN §2: "a minimal run report page").
+"""The browser pages: GET /runs/{id}/view, the run report (PLAN §2: "a minimal run
+report page"), and GET /admin/console, the admin console.
 
-The page is a static shell: it holds no run data. Its script asks for the admin token,
-keeps it in the tab's sessionStorage and fetches the JSON report from ``GET /runs/{id}``
+Each page is a static shell: it holds no data. Its script asks for the admin token,
+keeps it in the tab's sessionStorage (shared by both pages) and fetches the JSON API
 with a bearer header, so the token never appears in a URL.
 
 The inline script and style are allowed by their sha256 hashes in the
@@ -17,6 +18,7 @@ from functools import cache
 from importlib.resources import files
 
 PAGE_FILE = "run_report.html"
+CONSOLE_FILE = "admin_console.html"
 _BLOCK = r"<{tag}>(.*?)</{tag}>"
 
 
@@ -25,22 +27,22 @@ def _sha256(text: str) -> str:
     return "'sha256-" + base64.b64encode(digest).decode() + "'"
 
 
-def _inline(html: str, tag: str) -> str:
+def _inline(html: str, tag: str, name: str) -> str:
     blocks = re.findall(_BLOCK.format(tag=tag), html, flags=re.DOTALL)
     if len(blocks) != 1:
-        raise ValueError(f"{PAGE_FILE} must have exactly one inline <{tag}> block")
+        raise ValueError(f"{name} must have exactly one inline <{tag}> block")
     return blocks[0]
 
 
 @cache
-def page() -> tuple[str, dict[str, str]]:
+def page(name: str = PAGE_FILE) -> tuple[str, dict[str, str]]:
     """The page's HTML and its response headers (CSP with the inline blocks' hashes)."""
-    html = files("app").joinpath("static", PAGE_FILE).read_text(encoding="utf-8")
+    html = files("app").joinpath("static", name).read_text(encoding="utf-8")
     csp = "; ".join(
         [
             "default-src 'none'",
-            f"script-src {_sha256(_inline(html, 'script'))}",
-            f"style-src {_sha256(_inline(html, 'style'))}",
+            f"script-src {_sha256(_inline(html, 'script', name))}",
+            f"style-src {_sha256(_inline(html, 'style', name))}",
             "connect-src 'self'",
             "img-src data:",
             "base-uri 'none'",

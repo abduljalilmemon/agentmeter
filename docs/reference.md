@@ -236,6 +236,19 @@ Open `http://localhost:8080/runs/<run id>/view` in a browser for the same report
 - **Access:** 404 when no `admin_token` is configured, like the other admin routes, and 400 for an invalid id.
 - **Refresh:** a Refresh button and an auto-refresh switch (every 5 s, paused while the tab is hidden).
 - **Locked down:** one static file ([app/static/run_report.html](../app/static/run_report.html)) with no external resources. A Content-Security-Policy allows only its own inline script and style (by hash), and `connect-src 'self'`. Responses are `no-store` and can't be framed. Money is formatted from the `*_micro` integers, never from floats.
+- A 403 on Reset (a read-only token) is shown as such. The header links to the admin console.
+
+#### Admin console
+
+Open `http://localhost:8080/admin/console` for the admin side as a page:
+
+![Admin console with one stopped agent and the audit trail](admin-console.png)
+
+- **Agents:** every agent in the config (`budgets.agents` and `loop.agents`) with its breaker: `open` (how many runs stopped it, when it opened, when it closes by itself, and a Reset button), `closed` (with how many stopped runs open it), or `off` (the agent breaker is off for that agent). An agent that's only named in `X-AM-Agent` headers can be looked up by name; looked-up agents stay listed in that tab.
+- **Audit trail:** `GET /admin/audit`, newest first, 50 at a time with "Load older": when, which operator (and whether with their old token), what was done or refused, to which run (linked to its report) or agent, and what it looked like before.
+- **Open a run:** goes to `/runs/<run id>/view`.
+- **Who you are:** the header shows the operator the token belongs to. A read-only token (`scope: read`) gets no Reset buttons, and a token that expires within 7 days shows a warning. An expired token is sent back to sign-in with "has expired".
+- Signs in, refreshes (every 10 s) and is locked down like the run report page; both pages share the token in the tab, so following a link from one to the other doesn't ask again. 404 when no admin token is configured. One static file: [app/static/admin_console.html](../app/static/admin_console.html).
 
 ## Admin
 
@@ -298,6 +311,17 @@ curl -X POST localhost:8080/admin/agents/support-bot/reset -H "Authorization: Be
 ```
 
 The agent reset closes the agent's breaker and forgets its counted runs. Each run's own breaker is left as it is.
+
+Two reads for the admin console, with the same access rules (read-only tokens included):
+
+```bash
+curl localhost:8080/admin/whoami -H "Authorization: Bearer $TOKEN"
+# {"operator": "alice", "token": "current", "scope": "admin", "expires": "2027-03-01T00:00:00+00:00"}
+curl localhost:8080/admin/agents -H "Authorization: Bearer $TOKEN"
+# {"agents": [{"agent": "support-bot", "state": "closed", "breaker": null, "runs_to_open": 3}, ...]}
+```
+
+`/admin/agents` lists the configured agents (`budgets.agents` and `loop.agents`), sorted, with the agent breaker as `GET /agents/{agent}/breaker` returns it and `runs_to_open`, the number of stopped runs that open it for that agent (0: off).
 
 ## Configuration
 

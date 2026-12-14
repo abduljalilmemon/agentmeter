@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>Admin console · AgentMeter</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9; --surface: #ffffff; --border: #e3e6ea; --text: #1b1f24; --muted: #5f6b7a;
+  --accent: #2f6fde; --accent-text: #ffffff;
+  --ok: #1f8a4c; --ok-bg: #e6f4ec; --warn: #9a6200; --warn-bg: #fdf3e1;
+  --danger: #c4323b; --danger-bg: #fbeaeb;
+  --radius: 10px; --shadow: 0 1px 2px rgba(16, 24, 40, .06);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1216; --surface: #171b21; --border: #2a3039; --text: #e6e9ee; --muted: #9aa5b4;
+    --accent: #5b8ff0; --accent-text: #0b0e12;
+    --ok: #4cc584; --ok-bg: #12291d; --warn: #e3a64a; --warn-bg: #2d2312;
+    --danger: #f06a71; --danger-bg: #331719;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.num { font-variant-numeric: tabular-nums; }
+code, .mono { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: .92em; }
+header.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 24px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 650; letter-spacing: .01em; }
+.brand span { color: var(--muted); font-weight: 400; }
+.toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+main { max-width: 1040px; margin: 0 auto; padding: 24px; }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 20px; margin-bottom: 16px;
+}
+.card h2 {
+  margin: 0 0 14px; font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+  display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+}
+.card h2 .count { text-transform: none; letter-spacing: 0; font-weight: 400; }
+button {
+  font: inherit; border-radius: 8px; padding: 7px 14px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+}
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+button.danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+button.small { padding: 3px 10px; font-size: .88rem; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
+.link { background: none; border: none; padding: 0; color: var(--accent); }
+.link:hover { text-decoration: underline; }
+input[type=text], input[type=password] {
+  font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); min-width: 0;
+}
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.row input { flex: 1 1 220px; }
+.hint { color: var(--muted); font-size: .88rem; margin: 8px 0 0; }
+.error { color: var(--danger); margin: 8px 0 0; }
+
+#login { max-width: 420px; margin: 48px auto; }
+#login form { display: grid; gap: 10px; }
+#login .hint, #login .error { margin: 0; }
+
+.who { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: .88rem; }
+.who b { font-weight: 600; }
+.who .ro { color: var(--warn); }
+
+.banner {
+  border: 1px solid var(--warn); background: var(--warn-bg); border-radius: var(--radius);
+  padding: 12px 18px; margin-bottom: 16px;
+}
+.banner.danger { border-color: var(--danger); background: var(--danger-bg); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; }
+.grid > .card { margin-bottom: 0; }
+.grid { margin-bottom: 16px; }
+
+.stat { font-size: 1.6rem; font-weight: 650; }
+.stat.danger { color: var(--danger); }
+.stat.ok { color: var(--ok); }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: .82rem; text-transform: uppercase; letter-spacing: .04em; }
+tr:last-child td { border-bottom: none; }
+td.when { white-space: nowrap; }
+td.act { text-align: right; white-space: nowrap; }
+.tag { display: inline-block; border-radius: 6px; padding: 0 8px; font-size: .85rem; font-weight: 600; white-space: nowrap; }
+.tag.open, .tag.denied { color: var(--danger); background: var(--danger-bg); }
+.tag.closed, .tag.done { color: var(--ok); background: var(--ok-bg); }
+.tag.off { color: var(--muted); background: var(--bg); }
+.muted { color: var(--muted); }
+.empty { color: var(--muted); margin: 0; }
+.more { margin-top: 12px; text-align: center; }
+#agent-form { margin-top: 14px; }
+.scroll { overflow-x: auto; }
+a { color: var(--accent); }
+
+#message { text-align: center; padding: 40px 20px; }
+#message h2 { display: block; text-transform: none; letter-spacing: 0; font-size: 1.2rem; color: var(--text); }
+#message p { color: var(--muted); margin: 6px 0 0; }
+.foot { color: var(--muted); font-size: .85rem; }
+#toast {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; font-size: .9rem;
+}
+@media (max-width: 640px) {
+  header.top, main { padding-left: 14px; padding-right: 14px; }
+  .hide-sm { display: none; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">AgentMeter <span>· Admin console</span></div>
+  <div class="toolbar" id="toolbar" hidden>
+    <span class="who" id="who"></span>
+    <label class="check"><input type="checkbox" id="auto"> Auto-refresh</label>
+    <button type="button" id="refresh">Refresh</button>
+    <button type="button" class="link" id="signout">Forget token</button>
+  </div>
+</header>
+
+<main>
+  <section id="login" class="card" hidden aria-labelledby="login-title">
+    <h2 id="login-title">Admin token</h2>
+    <form id="login-form" autocomplete="off">
+      <label for="token" class="hint">Enter your admin token (<code>admin_token</code> or one of <code>admin_tokens</code>).</label>
+      <input id="token" type="password" required spellcheck="false" autocomplete="off">
+      <p class="error" id="login-error" role="alert" hidden></p>
+      <button type="submit" class="primary">Open console</button>
+      <p class="hint">The token stays in this browser tab only and is sent as a bearer header, never in the URL.</p>
+    </form>
+  </section>
+
+  <section id="message" class="card" hidden role="status">
+    <h2 id="message-title"></h2>
+    <p id="message-text"></p>
+  </section>
+
+  <div id="console" hidden>
+    <div class="banner" id="expiry" hidden role="alert"></div>
+
+    <div class="grid">
+      <section class="card" aria-labelledby="run-title">
+        <h2 id="run-title">Open a run</h2>
+        <form id="run-form" class="row" autocomplete="off">
+          <input id="run" type="text" placeholder="Run id, e.g. ticket-4711" spellcheck="false" aria-label="Run id">
+          <button type="submit" class="primary">Open report</button>
+        </form>
+        <p class="error" id="run-error" role="alert" hidden></p>
+        <p class="hint">Shows the run's budget, calls and breaker, and lets you reset it.</p>
+      </section>
+
+      <section class="card" aria-labelledby="summary-title">
+        <h2 id="summary-title">Agent breakers</h2>
+        <div class="stat num" id="open-count"></div>
+        <p class="hint" id="open-text"></p>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="agents-title">
+      <h2 id="agents-title">Agents <span class="count" id="agents-count"></span></h2>
+      <p class="empty" id="agents-empty" hidden>No agents in the config. Look one up below.</p>
+      <table id="agents" hidden>
+        <thead><tr><th>Agent</th><th>Breaker</th><th>Detail</th><th class="act"><span class="hide-sm">Action</span></th></tr></thead>
+        <tbody id="agents-body"></tbody>
+      </table>
+      <form id="agent-form" class="row" autocomplete="off">
+        <input id="agent" type="text" placeholder="Another agent's name" spellcheck="false" aria-label="Agent name">
+        <button type="submit">Look up</button>
+      </form>
+      <p class="error" id="agent-error" role="alert" hidden></p>
+    </section>
+
+    <section class="card" aria-labelledby="audit-title">
+      <h2 id="audit-title">Audit trail <span class="count num" id="audit-count"></span></h2>
+      <p class="empty" id="audit-empty" hidden>No admin actions yet.</p>
+      <div class="scroll">
+        <table id="audit" hidden>
+          <thead><tr><th>Time</th><th>Operator</th><th>Action</th><th>Target</th><th class="hide-sm">Detail</th></tr></thead>
+          <tbody id="audit-body"></tbody>
+        </table>
+      </div>
+      <div class="more"><button type="button" id="older" hidden>Load older</button></div>
+    </section>
+
+    <div class="foot" id="updated" aria-live="polite"></div>
+  </div>
+</main>
+<div id="toast" hidden role="status"></div>
+
+<script>
+"use strict";
+// --- pure helpers (tested by tests/test_admin_console.py) ---
+function isValidId(s) {
+  return typeof s === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(s);
+}
+// A stream id ("1765700000000-0") is the entry's time in ms, then a sequence number.
+function streamIdMs(id) {
+  const m = /^(\d{1,15})-\d+$/.exec(id || "");
+  return m ? Number(m[1]) : null;
+}
+function formatInt(n) {
+  return Number.isSafeInteger(n) ? n.toLocaleString("en-US") : "—";
+}
+function relativeTime(ms, nowMs) {
+  const s = Math.round((nowMs - ms) / 1000);
+  if (s < 10) return "just now";
+  if (s < 60) return s + " s ago";
+  if (s < 3600) return Math.floor(s / 60) + " min ago";
+  if (s < 86400) return Math.floor(s / 3600) + " h ago";
+  return Math.floor(s / 86400) + " d ago";
+}
+function duration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  const s = Math.ceil(ms / 1000);
+  if (s < 60) return s + " s";
+  if (s < 3600) return Math.ceil(s / 60) + " min";
+  if (s < 86400) return Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min";
+  return Math.floor(s / 86400) + " d";
+}
+// What the banner says about the token's expiry: null when it's more than 7 days away.
+function expiryNote(iso, nowMs) {
+  if (!iso) return null;
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return null;
+  const left = at - nowMs;
+  if (left <= 0) return "Your token has expired.";
+  if (left > 7 * 86400000) return null;
+  return "Your token expires in " + duration(left) + ". Ask for a new one before then.";
+}
+function actionLabel(e) {
+  const name = {
+    run_reset: "Run reset", agent_reset: "Agent reset", alerts_replayed: "Alerts replayed",
+  }[e.action] || e.action || "—";
+  return e.type === "admin_denied" ? name + " refused" : name;
+}
+function auditTarget(e) {
+  if (e.run) return "run " + e.run;
+  if (e.agent) return "agent " + e.agent;
+  if (e.action === "alerts_replayed") return "dead letters";
+  return "—";
+}
+function count(list) {
+  return list ? String(list).split(",").filter(Boolean).length : 0;
+}
+function auditDetail(e) {
+  if (e.type === "admin_denied") return "read-only token: nothing changed";
+  const was = e.breaker_was ? "breaker was open (" + e.breaker_was + ")" : "breaker was closed";
+  if (e.action === "run_reset") return was + ", " + formatInt(Number(e.steps_was || 0)) + " steps";
+  if (e.action === "agent_reset") return was + ", " + formatInt(Number(e.runs_was || 0)) + " stopped runs";
+  if (e.action === "alerts_replayed") {
+    return count(e.replayed) + " replayed, " + count(e.failed) + " failed, " +
+      formatInt(Number(e.remaining || 0)) + " left";
+  }
+  return "—";
+}
+function auditWho(e) {
+  const who = e.operator || "unknown";
+  return e.token === "previous" ? who + " (old token)" : who;
+}
+// --- end pure helpers ---
+
+const TOKEN_KEY = "agentmeter.adminToken";  // shared with the run report page
+const AUTO_KEY = "agentmeter.consoleAutoRefresh";
+const LOOKUPS_KEY = "agentmeter.consoleAgents";
+const REFRESH_MS = 10000;
+const AUDIT_PAGE = 50;
+const $ = (id) => document.getElementById(id);
+let timer = null;
+let me = null;          // GET /admin/whoami
+let oldest = null;      // id of the oldest audit entry shown, for "Load older"
+let lookups = JSON.parse(sessionStorage.getItem(LOOKUPS_KEY) || "[]").filter(isValidId);
+
+function show(section) {
+  for (const id of ["login", "message", "console"]) $(id).hidden = id !== section;
+  $("toolbar").hidden = section !== "console";
+}
+function message(title, text) {
+  $("message-title").textContent = title;
+  $("message-text").textContent = text;
+  show("message");
+}
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
+}
+function token() { return sessionStorage.getItem(TOKEN_KEY); }
+function askToken(error) {
+  stopAuto();
+  me = null;
+  $("login-error").textContent = error || "";
+  $("login-error").hidden = !error;
+  show("login");
+  $("token").focus();
+}
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function localTime(ms) {
+  const d = new Date(ms);
+  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString() : d.toLocaleString();
+}
+function fieldError(id, text) {
+  $(id).textContent = text || "";
+  $(id).hidden = !text;
+}
+
+class AuthError extends Error {}
+class Unreachable extends Error {}
+
+// Fetch JSON from the proxy. A 401 drops the token and asks again.
+async function api(path, options) {
+  const headers = { Authorization: "Bearer " + token(), Accept: "application/json" };
+  let resp;
+  try {
+    resp = await fetch(path, Object.assign({ headers, cache: "no-store" }, options));
+  } catch (e) {
+    throw new Unreachable();
+  }
+  if (resp.status === 401) {
+    let detail = "";
+    try { detail = (await resp.json()).detail || ""; } catch (e) { /* not JSON */ }
+    sessionStorage.removeItem(TOKEN_KEY);
+    askToken(detail === "Token expired" ? "That token has expired. Ask for a new one." : "That token was rejected.");
+    throw new AuthError();
+  }
+  let body = null;
+  try { body = await resp.json(); } catch (e) { /* not JSON */ }
+  return { status: resp.status, ok: resp.ok, body };
+}
+
+async function load() {
+  if (!token()) { askToken(); return; }
+  try {
+    const who = await api("/admin/whoami");
+    if (!who.ok) { message("Console unavailable", "The proxy answered HTTP " + who.status + "."); return; }
+    me = who.body;
+    renderWho();
+    show("console");
+    await Promise.all([loadAgents(), loadAudit()]);
+    $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+  } catch (e) {
+    if (e instanceof Unreachable) message("Can't reach the proxy", "The request failed before it got an answer. Is AgentMeter running?");
+    else if (!(e instanceof AuthError)) throw e;
+  }
+}
+
+function renderWho() {
+  const who = $("who");
+  who.replaceChildren(el("span", "", "Signed in as"), el("b", "", me.operator));
+  if (me.scope === "read") who.appendChild(el("span", "ro", "· read-only"));
+  if (me.token === "previous") who.appendChild(el("span", "ro", "· old token"));
+  const note = expiryNote(me.expires, Date.now());
+  $("expiry").textContent = note || "";
+  $("expiry").className = "banner" + (note && note.indexOf("expired") >= 0 ? " danger" : "");
+  $("expiry").hidden = !note;
+}
+
+// --- agents ---
+async function loadAgents() {
+  const list = await api("/admin/agents");
+  if (!list.ok) { fieldError("agent-error", "Agents unavailable: HTTP " + list.status); return; }
+  const rows = list.body.agents.slice();
+  const known = new Set(rows.map((a) => a.agent));
+  const extra = await Promise.all(lookups.filter((a) => !known.has(a)).map(async (agent) => {
+    const r = await api("/agents/" + encodeURIComponent(agent) + "/breaker");
+    return r.ok ? Object.assign(r.body, { lookedUp: true }) : null;
+  }));
+  for (const r of extra) if (r) rows.push(r);
+  renderAgents(rows);
+}
+
+function renderAgents(rows) {
+  const body = $("agents-body");
+  body.replaceChildren();
+  let open = 0;
+  for (const a of rows) {
+    if (a.state === "open") open += 1;
+    const row = document.createElement("tr");
+    const name = el("td", "mono", a.agent);
+    if (a.lookedUp) name.appendChild(el("span", "muted", " (looked up)"));
+    row.appendChild(name);
+    const state = el("td");
+    const off = a.state !== "open" && a.runs_to_open === 0;
+    state.appendChild(el("span", "tag " + (off ? "off" : a.state), off ? "off" : a.state));
+    row.appendChild(state);
+    row.appendChild(el("td", "", agentDetail(a)));
+    const act = el("td", "act");
+    if (a.state === "open" && me.scope !== "read") {
+      const b = el("button", "danger small", "Reset");
+      b.type = "button";
+      b.addEventListener("click", () => resetAgent(a.agent, b));
+      act.appendChild(b);
+    } else if (a.state === "open") {
+      act.appendChild(el("span", "muted", "read-only"));
+    }
+    if (a.lookedUp) {
+      const x = el("button", "link small", "Remove");
+      x.type = "button";
+      x.addEventListener("click", () => { forget(a.agent); load(); });
+      act.appendChild(x);
+    }
+    row.appendChild(act);
+    body.appendChild(row);
+  }
+  $("agents").hidden = rows.length === 0;
+  $("agents-empty").hidden = rows.length !== 0;
+  $("agents-count").textContent = rows.length ? formatInt(rows.length) + " shown" : "";
+  $("open-count").textContent = formatInt(open) + " open";
+  $("open-count").className = "stat num " + (open ? "danger" : "ok");
+  $("open-text").textContent = open
+    ? "Every call of an agent with an open breaker gets HTTP 429 until it closes or is reset."
+    : "No agent is stopped.";
+}
+
+function agentDetail(a) {
+  if (a.state !== "open") {
+    if (a.runs_to_open === 0) return "agent breaker off for this agent";
+    if (a.runs_to_open) return "opens when " + formatInt(a.runs_to_open) + " of its runs are stopped";
+    return "closed";
+  }
+  const b = a.breaker || {};
+  let text = formatInt(b.runs) + " runs stopped";
+  if (b.opened_ms) text += ", opened " + relativeTime(b.opened_ms, Date.now());
+  if (Number.isFinite(b.closes_in_ms)) text += ", closes in " + duration(b.closes_in_ms);
+  return text;
+}
+
+function remember(agent) {
+  if (!lookups.includes(agent)) lookups.push(agent);
+  sessionStorage.setItem(LOOKUPS_KEY, JSON.stringify(lookups));
+}
+function forget(agent) {
+  lookups = lookups.filter((a) => a !== agent);
+  sessionStorage.setItem(LOOKUPS_KEY, JSON.stringify(lookups));
+}
+
+async function resetAgent(agent, button) {
+  const ok = confirm(
+    "Reset the breaker for agent " + agent + "?\n\n" +
+    "Its calls are allowed again and its count of stopped runs starts over. " +
+    "Runs whose own breaker is open stay stopped: reset those from their run report."
+  );
+  if (!ok) return;
+  button.disabled = true;
+  try {
+    const r = await api("/admin/agents/" + encodeURIComponent(agent) + "/reset", { method: "POST" });
+    if (r.ok) toast("Agent " + agent + " reset");
+    else toast((r.body && r.body.detail) || "Reset failed: HTTP " + r.status);
+  } catch (e) {
+    if (e instanceof AuthError) return;
+    toast("Reset failed: the proxy can't be reached");
+  }
+  load();
+}
+
+// --- audit trail ---
+async function loadAudit(older) {
+  let path = "/admin/audit?count=" + AUDIT_PAGE;
+  if (older && oldest) path += "&before=" + encodeURIComponent(oldest);
+  const r = await api(path);
+  if (!r.ok) { toast("Audit trail unavailable: HTTP " + r.status); return; }
+  const body = $("audit-body");
+  if (!older) body.replaceChildren();
+  for (const e of r.body.entries) body.appendChild(auditRow(e));
+  if (r.body.entries.length) oldest = r.body.entries[r.body.entries.length - 1].id;
+  else if (!older) oldest = null;
+  const shown = body.children.length;
+  $("audit").hidden = shown === 0;
+  $("audit-empty").hidden = shown !== 0;
+  $("audit-count").textContent = r.body.total ? formatInt(shown) + " of " + formatInt(r.body.total) : "";
+  $("older").hidden = r.body.entries.length < AUDIT_PAGE || shown >= r.body.total;
+}
+
+function auditRow(e) {
+  const row = document.createElement("tr");
+  const ms = streamIdMs(e.id);
+  const time = el("td", "num when", ms === null ? "—" : localTime(ms));
+  if (ms !== null) time.title = new Date(ms).toISOString() + (e.client ? " from " + e.client : "") + (e.via ? " via " + e.via : "");
+  row.appendChild(time);
+  row.appendChild(el("td", "", auditWho(e)));
+  const action = el("td");
+  action.appendChild(el("span", "tag " + (e.type === "admin_denied" ? "denied" : "done"), actionLabel(e)));
+  row.appendChild(action);
+  const target = el("td", "mono");
+  if (e.run && isValidId(e.run)) {
+    const link = el("a", "", "run " + e.run);
+    link.href = "/runs/" + encodeURIComponent(e.run) + "/view";
+    target.appendChild(link);
+  } else {
+    target.textContent = auditTarget(e);
+  }
+  row.appendChild(target);
+  row.appendChild(el("td", "hide-sm", auditDetail(e)));
+  return row;
+}
+
+// --- wiring ---
+function startAuto() {
+  stopAuto();
+  timer = setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
+}
+function stopAuto() {
+  if (timer) clearInterval(timer);
+  timer = null;
+}
+
+$("login-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const value = $("token").value.trim();
+  if (!value) return;
+  sessionStorage.setItem(TOKEN_KEY, value);
+  $("token").value = "";
+  load().then(() => { if ($("auto").checked && token()) startAuto(); });
+});
+$("run-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const id = $("run").value.trim();
+  if (!isValidId(id)) { fieldError("run-error", "A run id is 1 to 128 letters, digits, '.', '_', ':' or '-'."); return; }
+  fieldError("run-error");
+  location.href = "/runs/" + encodeURIComponent(id) + "/view";
+});
+$("agent-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const agent = $("agent").value.trim();
+  if (!isValidId(agent)) { fieldError("agent-error", "An agent name is 1 to 128 letters, digits, '.', '_', ':' or '-'."); return; }
+  fieldError("agent-error");
+  remember(agent);
+  $("agent").value = "";
+  load();
+});
+$("older").addEventListener("click", () => {
+  loadAudit(true).catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });
+});
+$("refresh").addEventListener("click", () => load());
+$("signout").addEventListener("click", () => { sessionStorage.removeItem(TOKEN_KEY); askToken(); });
+$("auto").addEventListener("change", () => {
+  sessionStorage.setItem(AUTO_KEY, $("auto").checked ? "1" : "0");
+  if ($("auto").checked) { startAuto(); load(); } else stopAuto();
+});
+
+$("auto").checked = sessionStorage.getItem(AUTO_KEY) === "1";
+load().then(() => { if ($("auto").checked && token()) startAuto(); });
+</script>
+</body>
+</html>

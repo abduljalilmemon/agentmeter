@@ -28,6 +28,7 @@ from app.identity import RUN_ID_HEADER, IdentityError, is_valid_id, parse_identi
 from app.metrics import ProxyMetrics
 from app.pricing import PriceTable
 from app.report import run_report
+from app.report_page import CONSOLE_FILE
 from app.report_page import page as report_page
 from app.settle_journal import SettleJournal
 from app.settle_retry import SettleRetries
@@ -142,6 +143,61 @@ def create_app(
             return JSONResponse({"detail": "Invalid run id"}, status_code=400)
         html, headers = report_page()
         return HTMLResponse(html, headers=headers)
+
+    @app.get("/admin/console")
+    async def admin_console(request: Request) -> Response:
+        """The admin console page: agent breakers, the audit trail and a run lookup. Like
+        the run report page it holds no data and asks for a token. 404 without one."""
+        if not request.app.state.settings.admin_enabled:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        html, headers = report_page(CONSOLE_FILE)
+        return HTMLResponse(html, headers=headers)
+
+    @app.get("/admin/whoami")
+    async def whoami(request: Request) -> JSONResponse:
+        """Who the bearer token belongs to: operator, which of their tokens, scope and
+        expiry (ISO 8601 or null). The console uses it to hide what a token can't do."""
+        if (denied := await _admin_denied(request, None)) is not None:
+            return denied
+        operator, kind = request.state.am_operator, request.state.am_token
+        cfg: Settings = request.app.state.settings
+        cred = next(c for c in cfg.admin_credentials() if (c.operator, c.kind) == (operator, kind))
+        return JSONResponse(
+            {
+                "operator": operator,
+                "token": kind,
+                "scope": cred.scope,
+                "expires": cred.expires.isoformat() if cred.expires else None,
+            }
+        )
+
+    @app.get("/admin/agents")
+    async def list_agents(request: Request) -> JSONResponse:
+        """The configured agents (budgets.agents and loop.agents) with their breaker and
+        how many stopped runs open it (``runs_to_open``, 0: the agent breaker is off),
+        sorted by name. Agents only named in headers aren't listed: look them up with
+        GET /agents/{agent}/breaker."""
+        if (denied := await _admin_denied(request, None)) is not None:
+            return denied
+        cfg: Settings = request.app.state.settings
+        names = sorted(n for n in {*cfg.budgets.agents, *cfg.loop.agents} if is_valid_id(n))
+        try:
+            breakers = await asyncio.gather(
+                *(request.app.state.breaker.agent_breaker(n) for n in names)
+            )
+        except (redis.RedisError, OSError):
+            log.exception("agent list failed")
+            return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
+        agents = [
+            {
+                "agent": n,
+                "state": "open" if b else "closed",
+                "breaker": b,
+                "runs_to_open": cfg.loop.limits_for(n).agent_breaker_runs,
+            }
+            for n, b in zip(names, breakers, strict=True)
+        ]
+        return JSONResponse({"agents": agents})
 
     @app.get("/healthz")
     async def healthz(request: Request) -> JSONResponse:
