@@ -198,7 +198,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - **`GET /admin/console`**: a static page like the run report (no data in it, CSP by hash, token in the tab's `sessionStorage`, shared with the run report page). Agents with their breaker and a Reset button, a lookup for agents not in the config, the audit trail with paging ("Load older"), a run lookup, who the token belongs to, a warning when it expires within 7 days. Read-only tokens get no Reset buttons. Auto-refresh every 10 s. Narrow screens scroll the audit table.
   - Two reads it needs: **`GET /admin/whoami`** (operator, token kind, scope, expiry) and **`GET /admin/agents`** (agents from `budgets.agents` and `loop.agents`, sorted, with the breaker and `runs_to_open` for that agent). Both admin-authenticated, read-only tokens allowed.
   - The run report page links to the console and says when Reset was refused to a read-only token. `report_page.page()` takes the file name.
-  - Tests: `tests/test_admin_console.py` (11: routes, CSP, endpoints, the page's helpers in node, and a parse of the whole script). 9 mutations each fail a test. Checked in headless Chrome: light, dark, 520 px wide, admin and read-only tokens (`docs/admin-console.png`).
+  - Tests: `tests/test_admin_console.py` (10: routes, CSP, endpoints, the page's helpers in node, and a parse of the whole script). 9 mutations each fail a test. Checked in headless Chrome: light, dark, 520 px wide, admin and read-only tokens (`docs/admin-console.png`).
   - No new dependencies.
 
 ## Decisions
