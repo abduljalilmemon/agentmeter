@@ -262,10 +262,12 @@ LEGACY_OPERATOR = "admin"  # the operator name of the single admin_token
 
 class OperatorToken(_Model):
     """One operator's admin token, and while it's being rotated, the one it replaces.
-    In YAML a plain string is the token."""
+    In YAML a plain string is the token. ``scope: read`` makes the operator read-only:
+    run reports, agent breakers, the audit trail and /metrics, but no resets."""
 
     token: SecretStr
     previous: SecretStr | None = None
+    scope: Literal["admin", "read"] = "admin"
 
     @model_validator(mode="before")
     @classmethod
@@ -283,6 +285,7 @@ class Credential:
     operator: str  # who: an admin_tokens name, or "admin" for admin_token
     kind: str  # "current" or "previous" (being rotated out)
     secret: SecretStr
+    scope: str = "admin"  # "admin" (read and act), "read" (read only), "metrics"
 
 
 class Settings(BaseSettings):
@@ -326,6 +329,7 @@ class Settings(BaseSettings):
     # Named admin tokens, one per operator, so the audit trail says who acted:
     # {alice: "<token>"} or {alice: {token: "<new>", previous: "<old>"}}. An entry with
     # an empty token is ignored. admin_token still works, as the operator "admin".
+    # {bob: {token: "<token>", scope: read}}: bob can read but not reset.
     admin_tokens: dict[str, OperatorToken] = Field(default_factory=dict)
     # A run's budget key lives this long after its last reserve.
     run_ttl_seconds: int = Field(default=7 * 86_400, gt=0)
@@ -411,9 +415,9 @@ class Settings(BaseSettings):
             if secret is not None
         ]
         for name, entry in self.admin_tokens.items():
-            creds.append(Credential(name, "current", entry.token))
+            creds.append(Credential(name, "current", entry.token, entry.scope))
             if entry.previous is not None:
-                creds.append(Credential(name, "previous", entry.previous))
+                creds.append(Credential(name, "previous", entry.previous, entry.scope))
         return creds
 
     @model_validator(mode="after")

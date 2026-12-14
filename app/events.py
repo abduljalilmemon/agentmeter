@@ -36,7 +36,10 @@ of the agent's day / team's month plus grace).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import redis.asyncio as redis
 
 STREAM_KEY = "am:events"
 ALERTS_GROUP = "am:alerts"
@@ -48,10 +51,19 @@ THRESHOLD_CROSSED = "threshold_crossed"
 THRESHOLD_COMMITTED = "threshold_committed"
 BREAKER_OPEN = "breaker_open"
 ADMIN_ACTION = "admin_action"  # in am:audit: run_reset, agent_reset, alerts_replayed
+ADMIN_DENIED = "admin_denied"  # in am:audit: a read-only operator asked for an action
 ALERT_TYPES = frozenset({THRESHOLD_CROSSED, THRESHOLD_COMMITTED, BREAKER_OPEN})
 
 BPS = 10_000
 _BUDGET_PREFIX = "am:b:"
+
+
+async def add_audit(client: redis.Redis, maxlen: int, event: Mapping[str, Any]) -> None:
+    """XADD an event to am:audit, trimmed to ``maxlen`` (events.audit_maxlen; 0: never)."""
+    if maxlen:
+        await client.xadd(AUDIT_KEY, dict(event), maxlen=maxlen, approximate=True)
+    else:
+        await client.xadd(AUDIT_KEY, dict(event))
 
 
 def threshold_flag_key(level_key: str, bp: int) -> str:

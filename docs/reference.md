@@ -137,6 +137,7 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 | `breaker_open` | `gate.lua`, `toolcall.lua`, `probe.lua` | `run`, `agent`, `team`, `reason`, `source`, `spent`, and `steps` (request repeats or step cap: the run's step count) or `count` and `cycle` (response side: repetitions of a tool-call cycle). `probe: 1` when a half-open probe reopened it. |
 | `breaker_closed` | `probe.lua` | `run`, `agent`, `team`, `how` (`probe`), `spent`: a half-open probe closed the breaker. Not posted as an alert. |
 | `admin_action` | `reset.lua`, `agentreset.lua`, `replay-dead` | Written to its own stream, `am:audit`, not `am:events` (see [Admin](#admin)): `action` (`run_reset`, `agent_reset`, `alerts_replayed`), the target (`run` or `agent`), the state before (`breaker_was` and `steps_was` or `runs_was`; for a replay the `replayed` and `failed` dead-letter ids and `remaining`), and who: `via` (`http` or `cli`), `operator` (whose token it was, or the `--operator` of a replay), `token` (`current` or `previous`) and `client` (the caller's address, or the host the command ran on). Not posted as an alert. |
+| `admin_denied` | the proxy | In `am:audit`: a read-only operator (`scope: read`) asked for a reset and got 403. `action` (`run_reset`, `agent_reset`), the target (`run` or `agent`) and the same who-fields as `admin_action`. Nothing was changed. Not posted as an alert. |
 
 All values are strings: money in integer micro-USD, thresholds in integer basis points. The stream is capped with `XADD MAXLEN ~ events.stream_maxlen`.
 
@@ -245,7 +246,7 @@ The reset closes the run's breaker and clears its step count, request fingerprin
 
 The endpoint is enabled only when `admin_token` is set (for example with `AGENTMETER_ADMIN_TOKEN`). Without one it returns 404. A missing or wrong bearer token gives 401.
 
-**Audit trail.** Every admin action (a run reset, an agent reset, a dead-letter replay) writes an `admin_action` event to its own stream, `am:audit`, in the same atomic step as the change: what was done, to which run or agent, what it looked like before, who asked (the `operator` whose token it was), which of their tokens (`current`, or `previous` during a rotation) and the client address. Refused requests and reads write nothing. Traffic never pushes it out: it has its own cap, `events.audit_maxlen` (100,000 entries; `0` keeps everything). Read it newest first:
+**Audit trail.** Every admin action (a run reset, an agent reset, a dead-letter replay) writes an `admin_action` event to its own stream, `am:audit`, in the same atomic step as the change: what was done, to which run or agent, what it looked like before, who asked (the `operator` whose token it was), which of their tokens (`current`, or `previous` during a rotation) and the client address. Reads, and requests refused for a wrong token, write nothing; a reset refused to a read-only operator writes an `admin_denied` event. Traffic never pushes it out: it has its own cap, `events.audit_maxlen` (100,000 entries; `0` keeps everything). Read it newest first:
 
 ```bash
 curl "localhost:8080/admin/audit?count=50" -H "Authorization: Bearer $AGENTMETER_ADMIN_TOKEN"
@@ -264,7 +265,9 @@ admin_tokens:
   deploy-bot: {token: ${DEPLOY_TOKEN}, previous: ${DEPLOY_TOKEN_OLD}}
 ```
 
-Each is a name (letters, digits, `.`, `_`, `-`; up to 64) and a token, or `{token, previous}` while that token is being rotated. An entry whose token is empty is ignored, so an unset variable disables that operator. Every token must be different. `admin_token` still works and is recorded as the operator `admin`. Any operator token also opens `/metrics`. From the environment: `AGENTMETER_ADMIN_TOKENS__ALICE=...`, or `AGENTMETER_ADMIN_TOKENS__ALICE__TOKEN` and `__PREVIOUS`.
+Each is a name (letters, digits, `.`, `_`, `-`; up to 64) and a token, or `{token, previous}` while that token is being rotated. An entry whose token is empty is ignored, so an unset variable disables that operator. Every token must be different. `admin_token` still works and is recorded as the operator `admin`. Any operator token also opens `/metrics`. From the environment: `AGENTMETER_ADMIN_TOKENS__ALICE=...`, or `AGENTMETER_ADMIN_TOKENS__ALICE__TOKEN`, `__PREVIOUS` and `__SCOPE`.
+
+**Read-only operators.** `scope: read` in an operator's entry (`{token: ${DASH_TOKEN}, scope: read}`) lets that token read run reports, agent breakers, `GET /admin/audit` and `/metrics`, but not reset anything: a reset answers 403 and is recorded as `admin_denied`. The default scope is `admin` (read and act), and `admin_token` is always `admin`.
 
 The client address is the TCP peer, so behind a load balancer it's the balancer's address.
 
@@ -351,7 +354,7 @@ events:
 | `loop.agents.<name>` | none | Overrides of `repeat_threshold`, `step_cap`, `consecutive_tool_calls`, `max_cycle`, `cooldown_seconds` and `agent_breaker_runs` for one agent. |
 | `log_level` | `INFO` | Log level of the proxy and the alert worker: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (any case). `DEBUG` adds one `settled` line per call. |
 | `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`, `GET /runs/{id}` and the run page. Unset or empty disables them (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
-| `admin_tokens.<operator>` | none | A named admin token, `token` or `{token, previous}`: the audit trail records the operator. See [Admin](#admin). |
+| `admin_tokens.<operator>` | none | A named admin token, `token` or `{token, previous, scope}`: the audit trail records the operator. `scope`: `admin` (default) or `read` (no resets). See [Admin](#admin). |
 | `admin_token_previous` | unset | For rotation: the token being replaced, accepted next to `admin_token` until removed. Needs `admin_token`. See [Rotating a token](#rotating-a-token). |
 | `settle_journal` | unset | A file on local disk that keeps failed settles across a restart; replayed at the next start. One file per replica, never shared. Unset: failed settles are retried from memory only. |
 | `metrics_token` | unset | Bearer token for `GET /metrics` (the admin token is accepted too). Unset or empty: `/metrics` is open. Prefer `AGENTMETER_METRICS_TOKEN`. |

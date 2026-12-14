@@ -22,7 +22,7 @@ from app.call_scripts import CallScripts
 from app.chat import StreamHook, handle_chat, log_stream_result
 from app.config import Credential, Settings, load_settings
 from app.estimate import encoding_for
-from app.events import AUDIT_KEY, decode
+from app.events import ADMIN_DENIED, AUDIT_KEY, add_audit, decode
 from app.identity import RUN_ID_HEADER, IdentityError, is_valid_id, parse_identity
 from app.metrics import ProxyMetrics
 from app.pricing import PriceTable
@@ -105,9 +105,11 @@ def create_app(
         token) is required, as the metrics name agents and teams and show their spend."""
         cfg: Settings = request.app.state.settings
         if cfg.metrics_token is not None:
-            creds = [Credential("metrics", "current", cfg.metrics_token)]
+            creds = [Credential("metrics", "current", cfg.metrics_token, "metrics")]
             if cfg.metrics_token_previous is not None:
-                creds.append(Credential("metrics", "previous", cfg.metrics_token_previous))
+                creds.append(
+                    Credential("metrics", "previous", cfg.metrics_token_previous, "metrics")
+                )
             if not _authorized(request, [*creds, *cfg.admin_credentials()], "metrics"):
                 return _unauthorized("Invalid or missing metrics token")
         return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
@@ -115,7 +117,7 @@ def create_app(
     @app.get("/runs/{run_id}")
     async def get_run(run_id: str, request: Request) -> JSONResponse:
         """The run's report (calls, tokens, cost, budget, breaker). Admin token required."""
-        if (denied := _admin_denied(request, run_id)) is not None:
+        if (denied := await _admin_denied(request, run_id)) is not None:
             return denied
         try:
             report = await run_report(request.app.state.redis, run_id)
@@ -152,7 +154,7 @@ def create_app(
 
         Budget keys (spent, reserved, limit) are never touched.
         """
-        if (denied := _admin_denied(request, run_id)) is not None:
+        if (denied := await _admin_denied(request, run_id, act="run_reset")) is not None:
             return denied
         try:
             result = await request.app.state.breaker.reset(run_id, _audit(request))
@@ -178,7 +180,7 @@ def create_app(
     @app.get("/agents/{agent}/breaker")
     async def get_agent_breaker(agent: str, request: Request) -> JSONResponse:
         """The agent's breaker: open (with why and when it closes) or closed."""
-        if (denied := _admin_denied(request, agent, "agent")) is not None:
+        if (denied := await _admin_denied(request, agent, "agent")) is not None:
             return denied
         try:
             breaker = await request.app.state.breaker.agent_breaker(agent)
@@ -193,7 +195,7 @@ def create_app(
     async def reset_agent(agent: str, request: Request) -> JSONResponse:
         """Close the agent's breaker and forget its stopped runs. Runs whose own breaker
         is open stay stopped (reset them with /admin/runs/{id}/reset)."""
-        if (denied := _admin_denied(request, agent, "agent")) is not None:
+        if (denied := await _admin_denied(request, agent, "agent", "agent_reset")) is not None:
             return denied
         try:
             result = await request.app.state.breaker.reset_agent(agent, _audit(request))
@@ -217,7 +219,7 @@ def create_app(
     ) -> JSONResponse:
         """The audit trail (am:audit), newest first: ``count`` entries (1 to 1000), older
         than the entry id ``before`` when paging. Reading it is not itself audited."""
-        if (denied := _admin_denied(request, None)) is not None:
+        if (denied := await _admin_denied(request, None)) is not None:
             return denied
         if not 1 <= count <= AUDIT_PAGE_MAX:
             return JSONResponse({"detail": f"count must be 1 to {AUDIT_PAGE_MAX}"}, status_code=400)
@@ -278,9 +280,15 @@ def _warm_tokenizers(models: list[str]) -> None:
         encoding_for(model).encode("warm up")
 
 
-def _admin_denied(request: Request, name: str | None, what: str = "run") -> JSONResponse | None:
+async def _admin_denied(
+    request: Request, name: str | None, what: str = "run", act: str | None = None
+) -> JSONResponse | None:
     """Admin endpoint rules: 404 without a configured token, 401 for a wrong or missing
-    bearer token, 400 for an invalid run id (or agent). None means it may proceed."""
+    bearer token, 400 for an invalid run id (or agent), and for an action (``act``, as
+    named in the audit trail) 403 if the operator is read-only. None: it may proceed.
+
+    A refused action is written to the audit trail as ``admin_denied``: the operator is
+    known, and a read-only token trying to act is worth seeing."""
     cfg: Settings = request.app.state.settings
     if not cfg.admin_enabled:
         return JSONResponse({"detail": "Not Found"}, status_code=404)
@@ -288,7 +296,27 @@ def _admin_denied(request: Request, name: str | None, what: str = "run") -> JSON
         return _unauthorized("Invalid or missing admin token")
     if name is not None and not is_valid_id(name):
         return JSONResponse({"detail": f"Invalid {what} id"}, status_code=400)
-    return None
+    if act is None or request.state.am_scope == "admin":
+        return None
+    operator, token, client = _who(request)
+    log.warning(
+        "admin action refused action=%s %s=%s by=%s token=%s client=%s: read-only",
+        act,
+        what,
+        name,
+        operator,
+        token,
+        client,
+    )
+    event = {"type": ADMIN_DENIED, "action": act, what: name or "", **_audit(request)}
+    try:
+        await add_audit(request.app.state.redis, cfg.events.audit_maxlen, event)
+    except (redis.RedisError, OSError):
+        log.exception("audit write failed for a refused action=%s", act)
+    return JSONResponse(
+        {"detail": f"Operator {operator!r} is read-only: {act} needs an admin token"},
+        status_code=403,
+    )
 
 
 def _unauthorized(detail: str) -> JSONResponse:
@@ -303,6 +331,7 @@ def _authorized(request: Request, creds: list[Credential], scope: str) -> bool:
         if _bearer_matches(request, cred.secret.get_secret_value()):
             request.state.am_operator = cred.operator
             request.state.am_token = cred.kind
+            request.state.am_scope = cred.scope
             if cred.kind == "previous":
                 request.app.state.metrics.previous_token.labels(scope).inc()
             return True

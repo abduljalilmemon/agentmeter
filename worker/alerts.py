@@ -50,9 +50,9 @@ from app.events import (
     ADMIN_ACTION,
     ALERT_TYPES,
     ALERTS_GROUP,
-    AUDIT_KEY,
     DEAD_LETTER_KEY,
     STREAM_KEY,
+    add_audit,
     alert_text,
     decode,
 )
@@ -265,17 +265,8 @@ async def replay_dead(
             "remaining": result.remaining,
             **(audit or {}),
         }
-        await add_audit(client, settings, event)
+        await add_audit(client, settings.events.audit_maxlen, event)
     return result
-
-
-async def add_audit(client: redis.Redis, settings: Settings, event: Mapping[str, Any]) -> None:
-    """XADD an admin_action event to am:audit, trimmed to events.audit_maxlen (0: never)."""
-    maxlen = settings.events.audit_maxlen
-    if maxlen:
-        await client.xadd(AUDIT_KEY, dict(event), maxlen=maxlen, approximate=True)
-    else:
-        await client.xadd(AUDIT_KEY, dict(event))
 
 
 def _s(value: Any) -> str:
