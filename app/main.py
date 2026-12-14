@@ -8,6 +8,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import redis.asyncio as redis
@@ -59,6 +60,7 @@ def create_app(
         cfg = settings or load_settings()
         _configure_logging(cfg.log_level)
         app.state.settings = cfg
+        _token_expiries(cfg, app.state.metrics)
         app.state.prices = PriceTable(cfg.pricing)
         # Build the tokenizers now, not on the first call (it takes ~0.5 s and would show
         # up as that call's proxy overhead).
@@ -111,7 +113,7 @@ def create_app(
                     Credential("metrics", "previous", cfg.metrics_token_previous, "metrics")
                 )
             if not _authorized(request, [*creds, *cfg.admin_credentials()], "metrics"):
-                return _unauthorized("Invalid or missing metrics token")
+                return _unauthorized(request, "Invalid or missing metrics token")
         return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/runs/{run_id}")
@@ -268,6 +270,7 @@ def create_app(
 
 
 AUDIT_PAGE_MAX = 1000
+EXPIRY_WARNING = timedelta(days=7)  # at startup, warn about tokens expiring this soon
 _STREAM_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
 
 
@@ -278,6 +281,24 @@ def _text(value: object) -> str:
 def _warm_tokenizers(models: list[str]) -> None:
     for model in models:
         encoding_for(model).encode("warm up")
+
+
+def _token_expiries(cfg: Settings, metrics: ProxyMetrics) -> None:
+    """Export each admin token's expiry, and warn about tokens that have expired or
+    expire within a week."""
+    now = datetime.now(UTC)
+    for cred in cfg.admin_credentials():
+        if cred.expires is None:
+            continue
+        metrics.token_expiry.labels(cred.operator, cred.kind).set(cred.expires.timestamp())
+        if cred.expires - now < EXPIRY_WARNING:
+            log.warning(
+                "admin token operator=%s token=%s %s %s",
+                cred.operator,
+                cred.kind,
+                "expired" if cred.expired(now) else "expires",
+                cred.expires.isoformat(),
+            )
 
 
 async def _admin_denied(
@@ -293,7 +314,7 @@ async def _admin_denied(
     if not cfg.admin_enabled:
         return JSONResponse({"detail": "Not Found"}, status_code=404)
     if not _authorized(request, cfg.admin_credentials(), "admin"):
-        return _unauthorized("Invalid or missing admin token")
+        return _unauthorized(request, "Invalid or missing admin token")
     if name is not None and not is_valid_id(name):
         return JSONResponse({"detail": f"Invalid {what} id"}, status_code=400)
     if act is None or request.state.am_scope == "admin":
@@ -319,16 +340,25 @@ async def _admin_denied(
     )
 
 
-def _unauthorized(detail: str) -> JSONResponse:
+def _unauthorized(request: Request, detail: str) -> JSONResponse:
+    if getattr(request.state, "am_expired", False):
+        detail = "Token expired"
     return JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
 
 
 def _authorized(request: Request, creds: list[Credential], scope: str) -> bool:
     """Whether the bearer token is one of ``creds``. Its operator and kind are kept on
     the request for the audit trail. A token being rotated out (``previous``) is counted,
-    so it's visible when clients have moved to the new one and the old can be removed."""
+    so it's visible when clients have moved to the new one and the old can be removed.
+    An expired token is refused (and counted); the 401 then says it expired."""
+    now = datetime.now(UTC)
     for cred in creds:
         if _bearer_matches(request, cred.secret.get_secret_value()):
+            if cred.expired(now):
+                log.warning("expired token refused operator=%s token=%s", cred.operator, cred.kind)
+                request.state.am_expired = True
+                request.app.state.metrics.expired_token.labels(scope).inc()
+                return False
             request.state.am_operator = cred.operator
             request.state.am_token = cred.kind
             request.state.am_scope = cred.scope

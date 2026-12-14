@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -263,11 +264,15 @@ LEGACY_OPERATOR = "admin"  # the operator name of the single admin_token
 class OperatorToken(_Model):
     """One operator's admin token, and while it's being rotated, the one it replaces.
     In YAML a plain string is the token. ``scope: read`` makes the operator read-only:
-    run reports, agent breakers, the audit trail and /metrics, but no resets."""
+    run reports, agent breakers, the audit trail and /metrics, but no resets.
+    ``expires`` / ``previous_expires``: from then on that token is refused. A date means
+    00:00 UTC that day; a time without a zone is UTC."""
 
     token: SecretStr
     previous: SecretStr | None = None
     scope: Literal["admin", "read"] = "admin"
+    expires: datetime | None = None
+    previous_expires: datetime | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -279,6 +284,28 @@ class OperatorToken(_Model):
     def _empty_is_none(cls, v: Any) -> Any:
         return None if isinstance(v, str) and not v.strip() else v
 
+    @field_validator("expires", "previous_expires", mode="before")
+    @classmethod
+    def _expiry(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            v = v.strip() or None
+            if v is not None and len(v) == 10:  # 2027-01-31
+                v = date.fromisoformat(v)
+        if isinstance(v, date) and not isinstance(v, datetime):
+            return datetime.combine(v, time(), UTC)
+        return v
+
+    @field_validator("expires", "previous_expires")
+    @classmethod
+    def _utc(cls, v: datetime | None) -> datetime | None:
+        return v.replace(tzinfo=UTC) if v is not None and v.tzinfo is None else v
+
+    @model_validator(mode="after")
+    def _previous_expiry(self) -> OperatorToken:
+        if self.previous_expires is not None and self.previous is None:
+            raise ValueError("previous_expires is set without previous")
+        return self
+
 
 @dataclass(frozen=True, slots=True)
 class Credential:
@@ -286,6 +313,10 @@ class Credential:
     kind: str  # "current" or "previous" (being rotated out)
     secret: SecretStr
     scope: str = "admin"  # "admin" (read and act), "read" (read only), "metrics"
+    expires: datetime | None = None  # refused from then on
+
+    def expired(self, now: datetime) -> bool:
+        return self.expires is not None and now >= self.expires
 
 
 class Settings(BaseSettings):
@@ -330,6 +361,7 @@ class Settings(BaseSettings):
     # {alice: "<token>"} or {alice: {token: "<new>", previous: "<old>"}}. An entry with
     # an empty token is ignored. admin_token still works, as the operator "admin".
     # {bob: {token: "<token>", scope: read}}: bob can read but not reset.
+    # expires / previous_expires: a date (00:00 UTC) or time after which it's refused.
     admin_tokens: dict[str, OperatorToken] = Field(default_factory=dict)
     # A run's budget key lives this long after its last reserve.
     run_ttl_seconds: int = Field(default=7 * 86_400, gt=0)
@@ -415,9 +447,13 @@ class Settings(BaseSettings):
             if secret is not None
         ]
         for name, entry in self.admin_tokens.items():
-            creds.append(Credential(name, "current", entry.token, entry.scope))
+            creds.append(Credential(name, "current", entry.token, entry.scope, entry.expires))
             if entry.previous is not None:
-                creds.append(Credential(name, "previous", entry.previous, entry.scope))
+                creds.append(
+                    Credential(
+                        name, "previous", entry.previous, entry.scope, entry.previous_expires
+                    )
+                )
         return creds
 
     @model_validator(mode="after")

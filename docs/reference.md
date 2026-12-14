@@ -181,6 +181,8 @@ Every proxy replica serves `GET /metrics`. It's open by default, as Prometheus s
 | `am_settle_failures_total` | counter | none | Settles given up on after their retries (Redis unreachable for too long, a full retry queue, or a shutdown): that call's cost was not recorded. |
 | `am_settles_pending` | gauge | none | Failed settles waiting for a retry. |
 | `am_auth_previous_token_total` | counter | `scope` (`admin`, `metrics`) | Requests authorized with a token being rotated out (`admin_token_previous`, `metrics_token_previous`). When it stops growing, every client has the new token. |
+| `am_auth_expired_token_total` | counter | `scope` (`admin`, `metrics`) | Requests refused because their operator token had expired (`expires`, `previous_expires`). |
+| `am_auth_token_expiry_timestamp_seconds` | gauge | `operator`, `token` (`current`, `previous`) | When each operator token with an expiry stops working (unix seconds). Alert on `am_auth_token_expiry_timestamp_seconds - time() < 7 * 86400`. |
 | `am_alerts_delivered_total` | counter | none | Worker: alerts the webhook accepted (2xx). |
 | `am_alerts_dead_total` | counter | none | Worker: alerts dead-lettered after `alerts.max_attempts`. |
 
@@ -265,9 +267,16 @@ admin_tokens:
   deploy-bot: {token: ${DEPLOY_TOKEN}, previous: ${DEPLOY_TOKEN_OLD}}
 ```
 
-Each is a name (letters, digits, `.`, `_`, `-`; up to 64) and a token, or `{token, previous}` while that token is being rotated. An entry whose token is empty is ignored, so an unset variable disables that operator. Every token must be different. `admin_token` still works and is recorded as the operator `admin`. Any operator token also opens `/metrics`. From the environment: `AGENTMETER_ADMIN_TOKENS__ALICE=...`, or `AGENTMETER_ADMIN_TOKENS__ALICE__TOKEN`, `__PREVIOUS` and `__SCOPE`.
+Each is a name (letters, digits, `.`, `_`, `-`; up to 64) and a token, or `{token, previous}` while that token is being rotated. An entry whose token is empty is ignored, so an unset variable disables that operator. Every token must be different. `admin_token` still works and is recorded as the operator `admin`. Any operator token also opens `/metrics`. From the environment: `AGENTMETER_ADMIN_TOKENS__ALICE=...`, or `AGENTMETER_ADMIN_TOKENS__ALICE__TOKEN`, `__PREVIOUS`, `__SCOPE`, `__EXPIRES` and `__PREVIOUS_EXPIRES`.
 
 **Read-only operators.** `scope: read` in an operator's entry (`{token: ${DASH_TOKEN}, scope: read}`) lets that token read run reports, agent breakers, `GET /admin/audit` and `/metrics`, but not reset anything: a reset answers 403 and is recorded as `admin_denied`. The default scope is `admin` (read and act), and `admin_token` is always `admin`.
+
+**Expiry.** `expires` in an operator's entry, and `previous_expires` for the token being rotated out, stop that token working from then on: it gets 401 with `"detail": "Token expired"` and counts in `am_auth_expired_token_total`. A date (`expires: 2027-01-31`) means 00:00 UTC on that day, so the token works through 2027-01-30; a time without a zone is UTC. Each expiry is exported as `am_auth_token_expiry_timestamp_seconds{operator,token}`, and at startup the proxy logs a warning for every token that has expired or expires within 7 days. `admin_token` and `metrics_token` have no expiry; use an operator token when you need one.
+
+```yaml
+admin_tokens:
+  contractor: {token: ${CONTRACTOR_TOKEN}, scope: read, expires: 2027-03-01}
+```
 
 The client address is the TCP peer, so behind a load balancer it's the balancer's address.
 
@@ -354,7 +363,7 @@ events:
 | `loop.agents.<name>` | none | Overrides of `repeat_threshold`, `step_cap`, `consecutive_tool_calls`, `max_cycle`, `cooldown_seconds` and `agent_breaker_runs` for one agent. |
 | `log_level` | `INFO` | Log level of the proxy and the alert worker: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (any case). `DEBUG` adds one `settled` line per call. |
 | `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`, `GET /runs/{id}` and the run page. Unset or empty disables them (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
-| `admin_tokens.<operator>` | none | A named admin token, `token` or `{token, previous, scope}`: the audit trail records the operator. `scope`: `admin` (default) or `read` (no resets). See [Admin](#admin). |
+| `admin_tokens.<operator>` | none | A named admin token, `token` or `{token, previous, scope}`: the audit trail records the operator. `scope`: `admin` (default) or `read` (no resets). `expires`, `previous_expires`: a date (00:00 UTC) or time from which that token is refused. See [Admin](#admin). |
 | `admin_token_previous` | unset | For rotation: the token being replaced, accepted next to `admin_token` until removed. Needs `admin_token`. See [Rotating a token](#rotating-a-token). |
 | `settle_journal` | unset | A file on local disk that keeps failed settles across a restart; replayed at the next start. One file per replica, never shared. Unset: failed settles are retried from memory only. |
 | `metrics_token` | unset | Bearer token for `GET /metrics` (the admin token is accepted too). Unset or empty: `/metrics` is open. Prefer `AGENTMETER_METRICS_TOKEN`. |

@@ -98,6 +98,18 @@ class ProxyMetrics:
             ["scope"],
             registry=r,
         )
+        self.expired_token = Counter(
+            "am_auth_expired_token",
+            "Requests refused because their token has expired (admin_tokens expires)",
+            ["scope"],
+            registry=r,
+        )
+        self.token_expiry = Gauge(
+            "am_auth_token_expiry_timestamp_seconds",
+            "When each admin token with an expiry stops working (unix seconds)",
+            ["operator", "token"],
+            registry=r,
+        )
         self.requests = Counter(
             "am_requests",
             "Chat completion responses by status (429s by reason and level)",
