@@ -235,7 +235,7 @@ Open `http://localhost:8080/runs/<run id>/view` in a browser for the same report
 
 - **Sign-in:** a browser can't send a bearer header from the address bar, so the page itself holds no run data. It asks for the `admin_token`, keeps it in that tab's `sessionStorage`, and calls `GET /runs/{id}` (and the reset endpoint) with it as a bearer header. The token never appears in a URL. "Forget token" removes it.
 - **Access:** 404 when no `admin_token` is configured, like the other admin routes, and 400 for an invalid id.
-- **Refresh:** a Refresh button and an auto-refresh switch (every 5 s, paused while the tab is hidden).
+- **Refresh:** a Refresh button and an auto-refresh switch (every 10 s, paused while the tab is hidden; every card is reloaded, and audit entries loaded with "Load older" stay, up to 1,000).
 - **Locked down:** one static file ([app/static/run_report.html](../app/static/run_report.html)) with no external resources. A Content-Security-Policy allows only its own inline script and style (by hash), and `connect-src 'self'`. Responses are `no-store` and can't be framed. Money is formatted from the `*_micro` integers, never from floats.
 - A 403 on Reset (a read-only token) is shown as such. The header links to the admin console.
 

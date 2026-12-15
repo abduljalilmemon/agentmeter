@@ -230,6 +230,9 @@ CASES = {
     "runBreaker({state: 'open', reason: 'loop'})": ["open", "open: loop"],
     "runBreaker({state: 'half_open', reason: 'loop'})": ["half", "half-open"],
     "runBreaker(null)": ["closed", "closed"],
+    "auditRefreshCount(0, 50, 1000)": 50,
+    "auditRefreshCount(150, 50, 1000)": 150,
+    "auditRefreshCount(1200, 50, 1000)": 1000,
     "runBreaker({state: 'closed', reason: null, agent_open: true})": ["open", "agent stopped"],
     "runBreaker({state: 'open', reason: 'loop', agent_open: true})": [
         "open",

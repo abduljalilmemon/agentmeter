@@ -349,6 +349,11 @@ function auditWho(e) {
   const who = e.operator || "unknown";
   return e.token === "previous" ? who + " (old token)" : who;
 }
+// How many audit entries a refresh reads: as many as are shown, so the pages loaded with
+// "Load older" stay; at least one page, at most what the API returns at once.
+function auditRefreshCount(shown, page, max) {
+  return Math.min(Math.max(shown, page), max);
+}
 // --- end pure helpers ---
 
 const TOKEN_KEY = "agentmeter.adminToken";  // shared with the run report page
@@ -356,6 +361,7 @@ const AUTO_KEY = "agentmeter.consoleAutoRefresh";
 const LOOKUPS_KEY = "agentmeter.consoleAgents";
 const REFRESH_MS = 10000;
 const AUDIT_PAGE = 50;
+const AUDIT_MAX = 1000;  // GET /admin/audit's largest count
 const $ = (id) => document.getElementById(id);
 let timer = null;
 let me = null;          // GET /admin/whoami
@@ -663,11 +669,12 @@ async function resetAgent(agent, button) {
 
 // --- audit trail ---
 async function loadAudit(older) {
-  let path = "/admin/audit?count=" + AUDIT_PAGE;
+  const body = $("audit-body");
+  const n = older ? AUDIT_PAGE : auditRefreshCount(body.children.length, AUDIT_PAGE, AUDIT_MAX);
+  let path = "/admin/audit?count=" + n;
   if (older && oldest) path += "&before=" + encodeURIComponent(oldest);
   const r = await api(path);
   if (!r.ok) { toast("Audit trail unavailable: HTTP " + r.status); return; }
-  const body = $("audit-body");
   if (!older) body.replaceChildren();
   for (const e of r.body.entries) body.appendChild(auditRow(e));
   if (r.body.entries.length) oldest = r.body.entries[r.body.entries.length - 1].id;
@@ -676,7 +683,7 @@ async function loadAudit(older) {
   $("audit").hidden = shown === 0;
   $("audit-empty").hidden = shown !== 0;
   $("audit-count").textContent = r.body.total ? formatInt(shown) + " of " + formatInt(r.body.total) : "";
-  $("older").hidden = r.body.entries.length < AUDIT_PAGE || shown >= r.body.total;
+  $("older").hidden = r.body.entries.length < n || shown >= r.body.total;
 }
 
 function auditRow(e) {

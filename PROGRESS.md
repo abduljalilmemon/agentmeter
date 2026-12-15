@@ -229,6 +229,10 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - The 400 for an invalid `X-AM-*` header had no run id, even when the client sent a valid `X-AM-Run-Id` and another header was the bad one, and nothing was logged. `IdentityError` now carries that run id: the 400 echoes it in `X-AM-Run-Id`, and an INFO line names the header and the run (`run_id=-` when none was sent or the run id was the bad header; a refused request gets no generated id).
   - Tests: 6 more in `tests/test_identity.py` (each other header keeps the run id, a bad run id doesn't, and the 400 and its log line through the proxy). 5 mutations, all caught.
   - No new dependencies.
+- Console auto-refresh keeps older audit pages (2026-12-15).
+  - Auto-refresh (every 10 s, every card) has been there since the console shipped, but a refresh re-read only the first audit page, so entries loaded with "Load older" vanished within 10 s. A refresh now reads as many entries as are shown (at least 50, at most 1,000). The reference said every 5 s; it's 10.
+  - Tests: the count helper in `tests/test_admin_console.py`. The table code was checked in headless Chrome against 120 audit entries: after Load older and a refresh, 100 rows stay (the previous version went back to 50).
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
