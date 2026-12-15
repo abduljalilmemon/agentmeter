@@ -374,6 +374,9 @@ def create_app(
             response: Response = proxy.openai_error(
                 400, str(exc), "invalid_request_error", "invalid_header"
             )
+            if exc.run_id is not None:  # the run id was fine; another header wasn't
+                response.headers[RUN_ID_HEADER] = exc.run_id
+            log.info("refused bad header=%s run_id=%s: %s", exc.header, exc.run_id or "-", exc)
         else:
             response = await handle_chat(request, identity, on_stream_finish)
             response.headers[RUN_ID_HEADER] = identity.run_id

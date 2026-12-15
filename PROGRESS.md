@@ -225,6 +225,10 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - `am_redis_clock_offset_seconds` exports the offset; an offset of 1 s or more is logged once when it appears. A failed measurement keeps the last offset (the local clock before the first).
   - Tests: `tests/test_redis_clock.py` (7). 17 mutations; after one test fix (the end-to-end test skewed the replica side, where the real clock already agrees with Redis, so unwiring the clock passed; it now skews the Redis side) and removing one redundant condition, each fails a test.
   - No new dependencies.
+- Run id on a bad identity header (2026-12-15).
+  - The 400 for an invalid `X-AM-*` header had no run id, even when the client sent a valid `X-AM-Run-Id` and another header was the bad one, and nothing was logged. `IdentityError` now carries that run id: the 400 echoes it in `X-AM-Run-Id`, and an INFO line names the header and the run (`run_id=-` when none was sent or the run id was the bad header; a refused request gets no generated id).
+  - Tests: 6 more in `tests/test_identity.py` (each other header keeps the run id, a bad run id doesn't, and the 400 and its log line through the proxy). 5 mutations, all caught.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

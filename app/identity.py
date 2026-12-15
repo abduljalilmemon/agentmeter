@@ -24,6 +24,9 @@ class IdentityError(ValueError):
     def __init__(self, header: str, message: str) -> None:
         super().__init__(message)
         self.header = header
+        # The client's run id, when it was valid and another header was not: the 400
+        # still carries it, so the client and the logs can tell which run was refused.
+        self.run_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,10 +57,14 @@ def _id_header(headers: Mapping[str, str], name: str) -> str | None:
 def parse_identity(headers: Mapping[str, str]) -> Identity:
     """Parse identity headers. ``headers`` must be case-insensitive (e.g. Starlette's)."""
     run_id = _id_header(headers, RUN_ID_HEADER)
-    generated = run_id is None
-    if run_id is None:
-        run_id = uuid.uuid4().hex
+    try:
+        return _parse_rest(headers, run_id)
+    except IdentityError as exc:
+        exc.run_id = run_id
+        raise
 
+
+def _parse_rest(headers: Mapping[str, str], run_id: str | None) -> Identity:
     budget: int | None = None
     raw_budget = headers.get(RUN_BUDGET_HEADER)
     if raw_budget is not None:
@@ -67,11 +74,11 @@ def parse_identity(headers: Mapping[str, str]) -> Identity:
             raise IdentityError(RUN_BUDGET_HEADER, f"{RUN_BUDGET_HEADER}: {exc}") from exc
 
     return Identity(
-        run_id=run_id,
+        run_id=run_id if run_id is not None else uuid.uuid4().hex,
         agent=_id_header(headers, AGENT_HEADER),
         team=_id_header(headers, TEAM_HEADER),
         run_budget=budget,
-        run_id_generated=generated,
+        run_id_generated=run_id is None,
         loop_exempt=_bool_header(headers, LOOP_EXEMPT_HEADER),
     )
 

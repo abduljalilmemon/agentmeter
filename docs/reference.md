@@ -12,7 +12,7 @@ The full details behind the [README](../README.md): every header, error, event, 
 | `X-AM-Run-Budget` | The run limit in USD, e.g. `0.25`. Defaults to `budgets.default_run_usd`. The first call of a run fixes the limit, and later values are ignored. |
 | `X-AM-Loop-Exempt` | `true` or `false` (default). `true` skips loop detection for this call, both the request fingerprint and the response tool-call streak, for legitimate polling. The step cap still applies. |
 
-Ids and names must match `[A-Za-z0-9._:-]{1,128}`. All `X-AM-*` headers are removed before forwarding. Every response carries `X-AM-Run-Id`, except the 400 for an invalid `X-AM-*` header.
+Ids and names must match `[A-Za-z0-9._:-]{1,128}`. All `X-AM-*` headers are removed before forwarding. Every response carries `X-AM-Run-Id`. The 400 for an invalid `X-AM-*` header carries it only when the client sent a valid one (another header was the bad one); no id is generated for a refused request.
 
 ## How a run is stopped
 
@@ -103,7 +103,7 @@ Errors use OpenAI's error shape, so SDKs raise their usual exception types.
 {"error": {"type": "invalid_request_error", "code": "invalid_header", "message": "X-AM-Run-Budget: ...", "param": null}}
 ```
 
-An unknown model fails closed: a call that can't be priced can't be budgeted. Invalid JSON, a missing `model` or a malformed `max_tokens` also return `invalid_request_error`.
+An unknown model fails closed: a call that can't be priced can't be budgeted. An `invalid_header` 400 is logged at INFO with the header and the run id (`refused bad header=X-AM-Run-Budget run_id=ticket-4711: ...`, or `run_id=-` when there's none or it's the bad header). Invalid JSON, a missing `model` or a malformed `max_tokens` also return `invalid_request_error`.
 
 **502 / 504 Upstream failure:**
 
