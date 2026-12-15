@@ -13,6 +13,7 @@
   --accent: #2f6fde; --accent-text: #ffffff;
   --ok: #1f8a4c; --ok-bg: #e6f4ec; --warn: #9a6200; --warn-bg: #fdf3e1;
   --danger: #c4323b; --danger-bg: #fbeaeb;
+  --bar-track: #eceff3; --bar-spent: #2f6fde; --bar-reserved: #9db9ee;
   --radius: 10px; --shadow: 0 1px 2px rgba(16, 24, 40, .06);
 }
 @media (prefers-color-scheme: dark) {
@@ -21,6 +22,7 @@
     --accent: #5b8ff0; --accent-text: #0b0e12;
     --ok: #4cc584; --ok-bg: #12291d; --warn: #e3a64a; --warn-bg: #2d2312;
     --danger: #f06a71; --danger-bg: #331719;
+    --bar-track: #232932; --bar-spent: #5b8ff0; --bar-reserved: #34507f;
     --shadow: none;
   }
 }
@@ -110,6 +112,20 @@ td.act { text-align: right; white-space: nowrap; }
 .scroll { overflow-x: auto; }
 a { color: var(--accent); }
 
+.budgets h3 { margin: 4px 0 10px; font-size: .9rem; font-weight: 600; }
+.budgets h3 span { color: var(--muted); font-weight: 400; }
+.budgets h3:not(:first-child) { margin-top: 20px; }
+.budget { padding: 8px 0; }
+.budget .line { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.budget .amount { color: var(--muted); }
+.budget .amount b { color: var(--text); font-weight: 600; }
+.bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--bar-track); }
+.bar > div { height: 100%; }
+.bar .spent { background: var(--bar-spent); }
+.bar .reserved { background: repeating-linear-gradient(-45deg, var(--bar-reserved) 0 6px, transparent 6px 10px); }
+.bar.warn .spent { background: var(--warn); }
+.bar.danger .spent { background: var(--danger); }
+
 #message { text-align: center; padding: 40px 20px; }
 #message h2 { display: block; text-transform: none; letter-spacing: 0; font-size: 1.2rem; color: var(--text); }
 #message p { color: var(--muted); margin: 6px 0 0; }
@@ -173,6 +189,12 @@ a { color: var(--accent); }
       </section>
     </div>
 
+    <section class="card budgets" aria-labelledby="budgets-title">
+      <h2 id="budgets-title">Budgets</h2>
+      <p class="empty" id="budgets-empty" hidden>No agent or team budgets in the config.</p>
+      <div id="budgets-list"></div>
+    </section>
+
     <section class="card" aria-labelledby="agents-title">
       <h2 id="agents-title">Agents <span class="count" id="agents-count"></span></h2>
       <p class="empty" id="agents-empty" hidden>No agents in the config. Look one up below.</p>
@@ -217,6 +239,31 @@ function streamIdMs(id) {
 }
 function formatInt(n) {
   return Number.isSafeInteger(n) ? n.toLocaleString("en-US") : "—";
+}
+// Money arrives as integer micro-USD and is formatted with BigInt: no float arithmetic.
+function formatUsd(micro) {
+  if (!Number.isSafeInteger(micro)) return "—";
+  const negative = micro < 0;
+  const value = BigInt(Math.abs(micro));
+  const whole = (value / 1000000n).toLocaleString("en-US");
+  let frac = (value % 1000000n).toString().padStart(6, "0").replace(/0+$/, "");
+  if (frac.length < 2) frac = frac.padEnd(2, "0");
+  return (negative ? "-$" : "$") + whole + "." + frac;
+}
+// Integer basis points of part/whole, rounded down; null when there is no whole.
+function percentBp(part, whole) {
+  if (!Number.isSafeInteger(part) || !Number.isSafeInteger(whole) || whole <= 0) return null;
+  return Number((BigInt(part) * 10000n) / BigInt(whole));
+}
+function formatBp(bp) {
+  if (bp === null) return "—";
+  return Math.floor(bp / 100) + "." + String(bp % 100).padStart(2, "0") + "%";
+}
+// The bar's colour: danger when spent reaches the limit, warn from 90%.
+function barLevel(spent, limit) {
+  const bp = percentBp(spent, limit);
+  if (bp === null) return "";
+  return bp >= 10000 ? "danger" : bp >= 9000 ? "warn" : "";
 }
 function relativeTime(ms, nowMs) {
   const s = Math.round((nowMs - ms) / 1000);
@@ -359,7 +406,7 @@ async function load() {
     me = who.body;
     renderWho();
     show("console");
-    await Promise.all([loadAgents(), loadAudit()]);
+    await Promise.all([loadBudgets(), loadAgents(), loadAudit()]);
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
   } catch (e) {
     if (e instanceof Unreachable) message("Can't reach the proxy", "The request failed before it got an answer. Is AgentMeter running?");
@@ -376,6 +423,58 @@ function renderWho() {
   $("expiry").textContent = note || "";
   $("expiry").className = "banner" + (note && note.indexOf("expired") >= 0 ? " danger" : "");
   $("expiry").hidden = !note;
+}
+
+// --- budgets ---
+async function loadBudgets() {
+  const r = await api("/admin/budgets");
+  if (!r.ok) { toast("Budgets unavailable: HTTP " + r.status); return; }
+  const list = $("budgets-list");
+  list.replaceChildren();
+  const groups = [
+    ["Agents", "today, " + r.body.day + " UTC", r.body.agents, "agent"],
+    ["Teams", "this month, " + r.body.month + " UTC", r.body.teams, "team"],
+  ];
+  for (const [title, period, rows, kind] of groups) {
+    if (!rows.length) continue;
+    const h = el("h3", "", title + " ");
+    h.appendChild(el("span", "", period));
+    list.appendChild(h);
+    for (const b of rows) list.appendChild(budgetRow(b[kind], b));
+  }
+  const empty = !r.body.agents.length && !r.body.teams.length;
+  $("budgets-empty").hidden = !empty;
+}
+
+function budgetRow(name, b) {
+  const row = el("div", "budget");
+  const line = el("div", "line");
+  line.appendChild(el("span", "mono", name));
+  const amount = el("span", "amount num");
+  amount.appendChild(el("b", "", formatUsd(b.spent_micro)));
+  const used = percentBp(b.spent_micro, b.limit_micro);
+  let text = " of " + formatUsd(b.limit_micro) + " · " + (used === 0 && b.spent_micro > 0 ? "under 0.01%" : formatBp(used));
+  if (b.reserved_micro > 0) text += " · " + formatUsd(b.reserved_micro) + " in flight";
+  amount.appendChild(document.createTextNode(text));
+  line.appendChild(amount);
+  row.appendChild(line);
+  const bar = el("div", ("bar " + barLevel(b.spent_micro, b.limit_micro)).trim());
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-label", name + " budget used");
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  const spentW = Math.min(used === null ? 0 : used, 10000);
+  const reservedBp = percentBp(b.reserved_micro, b.limit_micro);
+  const reservedW = Math.min(reservedBp === null ? 0 : reservedBp, 10000 - spentW);
+  bar.setAttribute("aria-valuenow", String(Math.floor(spentW / 100)));
+  const spent = el("div", "spent");
+  spent.style.width = spentW / 100 + "%";
+  if (b.spent_micro > 0) spent.style.minWidth = "3px";
+  const reserved = el("div", "reserved");
+  reserved.style.width = reservedW / 100 + "%";
+  bar.append(spent, reserved);
+  row.appendChild(bar);
+  return row;
 }
 
 // --- agents ---

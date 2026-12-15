@@ -339,6 +339,20 @@ class BudgetClient:
         return SweepResult(int(released), int(examined), charged)
 
     async def state(self, key: str) -> LevelState:
-        raw = await self._redis.hgetall(key)
-        values = {k.decode() if isinstance(k, bytes) else k: int(v) for k, v in raw.items()}
-        return LevelState(values.get("limit"), values.get("spent", 0), values.get("reserved", 0))
+        (state,) = await self.states([key])
+        return state
+
+    async def states(self, keys: list[str]) -> list[LevelState]:
+        """Each budget key's limit, spent and reserved, in one round trip. A missing key
+        (no call yet in the period) is ``LevelState(None, 0, 0)``."""
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for key in keys:
+                pipe.hgetall(key)
+            raws = await pipe.execute()
+        states = []
+        for raw in raws:
+            values = {_s(k): int(v) for k, v in raw.items()}
+            states.append(
+                LevelState(values.get("limit"), values.get("spent", 0), values.get("reserved", 0))
+            )
+        return states

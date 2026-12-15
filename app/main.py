@@ -18,7 +18,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app import proxy
 from app.breaker import BreakerClient
-from app.budget import BudgetClient
+from app.budget import BudgetClient, LevelState, agent_key, team_key
 from app.call_scripts import CallScripts
 from app.chat import StreamHook, handle_chat, log_stream_result
 from app.config import Credential, Settings, load_settings
@@ -198,6 +198,49 @@ def create_app(
             for n, b in zip(names, breakers, strict=True)
         ]
         return JSONResponse({"agents": agents})
+
+    @app.get("/admin/budgets")
+    async def list_budgets(request: Request) -> JSONResponse:
+        """Spend of every configured agent today and every configured team this month
+        (UTC periods, as the budgets count them), against the configured limit. Sorted by
+        name; a name without a call in the period shows 0."""
+        if (denied := await _admin_denied(request, None)) is not None:
+            return denied
+        cfg: Settings = request.app.state.settings
+        now = datetime.now(UTC)
+        agents = sorted(n for n in cfg.budgets.agents if is_valid_id(n))
+        teams = sorted(n for n in cfg.budgets.teams if is_valid_id(n))
+        keys = [agent_key(n, now) for n in agents] + [team_key(n, now) for n in teams]
+        try:
+            states = await request.app.state.budget.states(keys)
+        except (redis.RedisError, OSError):
+            log.exception("budget list failed")
+            return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
+
+        def row(kind: str, name: str, limit: int, state: LevelState) -> dict[str, str | int]:
+            # The configured limit: the key's own is absent until the period's first call.
+            return {
+                kind: name,
+                "limit_micro": limit,
+                "spent_micro": state.spent,
+                "reserved_micro": state.reserved,
+            }
+
+        agent_states, team_states = states[: len(agents)], states[len(agents) :]
+        return JSONResponse(
+            {
+                "day": f"{now:%Y-%m-%d}",
+                "month": f"{now:%Y-%m}",
+                "agents": [
+                    row("agent", n, cfg.budgets.agents[n].daily, s)
+                    for n, s in zip(agents, agent_states, strict=True)
+                ],
+                "teams": [
+                    row("team", n, cfg.budgets.teams[n].monthly, s)
+                    for n, s in zip(teams, team_states, strict=True)
+                ],
+            }
+        )
 
     @app.get("/healthz")
     async def healthz(request: Request) -> JSONResponse:

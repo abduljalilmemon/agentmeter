@@ -213,6 +213,18 @@ CASES = {
     "auditWho({operator: 'bob', token: 'previous'})": "bob (old token)",
     "auditWho({operator: 'alice', token: 'current'})": "alice",
     "auditWho({})": "unknown",
+    # Money is integer micro-USD, formatted with BigInt (same rules as the run report).
+    "formatUsd(28)": "$0.000028",
+    "formatUsd(5000000)": "$5.00",
+    "formatUsd(1234567891)": "$1,234.567891",
+    "formatUsd(1.5)": "—",
+    "percentBp(450000, 500000)": 9000,
+    "percentBp(1, 0)": None,
+    "formatBp(9000)": "90.00%",
+    "barLevel(449999, 500000)": "",
+    "barLevel(450000, 500000)": "warn",
+    "barLevel(500000, 500000)": "danger",
+    "barLevel(5, null)": "",
 }
 
 

@@ -244,6 +244,7 @@ Open `http://localhost:8080/admin/console` for the admin side as a page:
 
 ![Admin console with one stopped agent and the audit trail](admin-console.png)
 
+- **Budgets:** each agent in `budgets.agents` with its spend today against its daily limit, and each team in `budgets.teams` with its spend this month against its monthly limit, as bars (amber from 90%, red at the limit; money held by calls in flight striped). Days and months are UTC, as the budgets count them.
 - **Agents:** every agent in the config (`budgets.agents` and `loop.agents`) with its breaker: `open` (how many runs stopped it, when it opened, when it closes by itself, and a Reset button), `closed` (with how many stopped runs open it), or `off` (the agent breaker is off for that agent). An agent that's only named in `X-AM-Agent` headers can be looked up by name; looked-up agents stay listed in that tab.
 - **Audit trail:** `GET /admin/audit`, newest first, 50 at a time with "Load older": when, which operator (and whether with their old token), what was done or refused, to which run (linked to its report) or agent, and what it looked like before.
 - **Open a run:** goes to `/runs/<run id>/view`.
@@ -312,7 +313,7 @@ curl -X POST localhost:8080/admin/agents/support-bot/reset -H "Authorization: Be
 
 The agent reset closes the agent's breaker and forgets its counted runs. Each run's own breaker is left as it is.
 
-Two reads for the admin console, with the same access rules (read-only tokens included):
+Three reads for the admin console, with the same access rules (read-only tokens included):
 
 ```bash
 curl localhost:8080/admin/whoami -H "Authorization: Bearer $TOKEN"
@@ -321,7 +322,14 @@ curl localhost:8080/admin/agents -H "Authorization: Bearer $TOKEN"
 # {"agents": [{"agent": "support-bot", "state": "closed", "breaker": null, "runs_to_open": 3}, ...]}
 ```
 
-`/admin/agents` lists the configured agents (`budgets.agents` and `loop.agents`), sorted, with the agent breaker as `GET /agents/{agent}/breaker` returns it and `runs_to_open`, the number of stopped runs that open it for that agent (0: off).
+```bash
+curl localhost:8080/admin/budgets -H "Authorization: Bearer $TOKEN"
+# {"day": "2026-12-15", "month": "2026-12",
+#  "agents": [{"agent": "support-bot", "limit_micro": 5000000, "spent_micro": 1234567, "reserved_micro": 120000}, ...],
+#  "teams": [{"team": "platform", "limit_micro": 100000000, "spent_micro": 41250000, "reserved_micro": 120000}]}
+```
+
+`/admin/budgets` reads the current UTC day's and month's keys; the limit is the configured one, and a name with no call yet in the period shows 0. `/admin/agents` lists the configured agents (`budgets.agents` and `loop.agents`), sorted, with the agent breaker as `GET /agents/{agent}/breaker` returns it and `runs_to_open`, the number of stopped runs that open it for that agent (0: off).
 
 ## Configuration
 
