@@ -230,6 +230,16 @@ CASES = {
     "runBreaker({state: 'open', reason: 'loop'})": ["open", "open: loop"],
     "runBreaker({state: 'half_open', reason: 'loop'})": ["half", "half-open"],
     "runBreaker(null)": ["closed", "closed"],
+    "runBreaker({state: 'closed', reason: null, agent_open: true})": ["open", "agent stopped"],
+    "runBreaker({state: 'open', reason: 'loop', agent_open: true})": [
+        "open",
+        "open: loop, agent stopped",
+    ],
+    "runBreaker({state: 'half_open', reason: 'loop', agent_open: true})": [
+        "open",
+        "half-open, agent stopped",
+    ],
+    "runBreaker({state: 'open', reason: 'loop', agent_open: false})": ["open", "open: loop"],
 }
 
 

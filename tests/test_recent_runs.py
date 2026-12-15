@@ -55,7 +55,7 @@ def test_runs_newest_first_and_per_agent() -> None:
     assert r1["agent"] == "bot" and r1["team"] == "t"
     assert (r1["calls"], r1["steps"], r1["spent_micro"]) == (2, 2, 28)
     assert r1["limit_micro"] == 500_000 and r1["reserved_micro"] == 0
-    assert r1["breaker"] == {"state": "closed", "reason": None}
+    assert r1["breaker"] == {"state": "closed", "reason": None, "agent_open": False}
     assert everything[0]["last_call_ms"] >= everything[1]["last_call_ms"]
     assert [r["run_id"] for r in bot] == ["r1"]
 
@@ -66,7 +66,7 @@ def test_refused_runs_are_listed() -> None:
         assert call(c, "broke", "bot", **{"X-AM-Run-Budget": "0.000001"}) == 429
         listed = {r["run_id"]: r for r in runs(c, agent="bot")}
     assert statuses[-1] == 429
-    assert listed["looper"]["breaker"] == {"state": "open", "reason": "loop"}
+    assert listed["looper"]["breaker"] == {"state": "open", "reason": "loop", "agent_open": False}
     broke = listed["broke"]  # refused by the budget: no money moved, but it's listed
     assert (broke["spent_micro"], broke["calls"], broke["steps"]) == (0, 0, 1)
 
@@ -102,7 +102,26 @@ def test_a_half_open_run(redis_db: redis.Redis) -> None:
         assert call(c, "probing") == 200
         redis_db.hset("am:brk:probing", mapping={"reason": "loop", "probe_ms": 1})
         (run,) = runs(c)
-    assert run["breaker"] == {"state": "half_open", "reason": "loop"}
+    assert run["breaker"] == {"state": "half_open", "reason": "loop", "agent_open": False}
+
+
+def test_an_open_agent_breaker_shows_on_its_runs() -> None:
+    with client(loop={"agent_breaker": {"runs": 1}}) as c:
+        assert call(c, "fine", "bot") == 200
+        assert call(c, "elsewhere", "other") == 200
+        assert call(c, "anon") == 200
+        # looper's breaker opens, and with it bot's
+        assert any(call(c, "looper", "bot") == 429 for _ in range(10))
+        stopped = {r["run_id"]: r["breaker"] for r in runs(c)}
+        only_bot = {r["run_id"]: r["breaker"] for r in runs(c, agent="bot")}
+        assert c.post("/admin/agents/bot/reset", headers=ADMIN).status_code == 200
+        reset = {r["run_id"]: r["breaker"] for r in runs(c)}
+    assert stopped["looper"] == {"state": "open", "reason": "loop", "agent_open": True}
+    assert stopped["fine"] == {"state": "closed", "reason": None, "agent_open": True}
+    assert not stopped["elsewhere"]["agent_open"] and not stopped["anon"]["agent_open"]
+    assert only_bot == {"looper": stopped["looper"], "fine": stopped["fine"]}
+    assert not any(b["agent_open"] for b in reset.values())
+    assert reset["looper"]["state"] == "open"  # an agent reset leaves the run's own
 
 
 def test_access_and_validation() -> None:

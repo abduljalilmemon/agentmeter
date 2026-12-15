@@ -211,6 +211,10 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - The console's **Recent runs** card (50, filter by agent, links to the run reports).
   - Tests: `tests/test_recent_runs.py` (8) and the breaker-label helper in `tests/test_admin_console.py`. 8 mutations; after two test fixes (the cap test also removed the old entry the age test relied on; nothing covered `half_open`) each fails a test.
   - No new dependencies.
+- Runs stopped by their agent (2026-12-15).
+  - The gate checks the agent breaker before the run's own, so while an agent is stopped every one of its runs is refused, yet the Recent runs card showed those runs as `closed`. Each run's breaker in `GET /admin/runs` now carries `agent_open` (one more pipelined `EXISTS` per distinct agent on the page), and the card shows "agent stopped", next to the run's own state when that's open too. The run's own `state` is unchanged, since an agent reset doesn't clear it.
+  - Tests: one more in `tests/test_recent_runs.py` (a real agent trip, filtered and unfiltered, then an agent reset) and four label cases in `tests/test_admin_console.py`. 6 mutations, all caught.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

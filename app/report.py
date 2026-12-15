@@ -13,7 +13,7 @@ from typing import Any
 
 import redis.asyncio as redis
 
-from app.breaker import breaker_key, history_key, steps_key
+from app.breaker import agent_breaker_key, breaker_key, history_key, steps_key
 from app.budget import run_key, run_stats_key
 from app.config import MICRO_PER_USD
 
@@ -114,8 +114,9 @@ async def recent_runs(
     client: redis.Redis, count: int, agent: str | None = None
 ) -> list[dict[str, Any]]:
     """The newest ``count`` runs (or ``agent``'s), most recent call first: when, the
-    agent and team, calls settled, steps, the run's money and its breaker. Runs whose
-    data has expired are left out."""
+    agent and team, calls settled, steps, the run's money and its breaker. The breaker's
+    ``agent_open`` says the run's agent breaker is open: every call of the run is refused
+    then, whatever the run's own state. Runs whose data has expired are left out."""
     rows = await client.zrevrange(recent_runs_key(agent), 0, count - 1, withscores=True)
     async with client.pipeline(transaction=False) as pipe:
         for run_id, _ in rows:
@@ -125,6 +126,14 @@ async def recent_runs(
             pipe.hmget(breaker_key(run_id), "reason", "probe_ms")
             pipe.get(steps_key(run_id))  # a run refused for budget has nothing else
         replies = await pipe.execute()
+    named = (replies[4 * i][0] for i in range(len(rows)))
+    agents = sorted({_s(a) if a is not None else agent for a in named} - {None, ""})
+    stopped: set[str] = set()
+    if agents:
+        async with client.pipeline(transaction=False) as pipe:
+            for name in agents:
+                pipe.exists(agent_breaker_key(name))
+            stopped = {n for n, on in zip(agents, await pipe.execute(), strict=True) if on}
     runs = []
     for i, (run_id, score) in enumerate(rows):
         stats, budget, breaker, steps = replies[4 * i : 4 * i + 4]
@@ -133,18 +142,23 @@ async def recent_runs(
         (run_agent, team, calls), (limit, spent, reserved) = stats, budget
         reason, probe_ms = breaker
         state = "closed" if reason is None else "half_open" if probe_ms is not None else "open"
+        run_agent = _s(run_agent) if run_agent is not None else agent
         runs.append(
             {
                 "run_id": _s(run_id),
                 "last_call_ms": int(score),
-                "agent": _s(run_agent) if run_agent is not None else agent,
+                "agent": run_agent,
                 "team": _s(team) if team is not None else None,
                 "calls": int(calls or 0),
                 "steps": int(steps or 0),
                 "limit_micro": int(limit) if limit is not None else None,
                 "spent_micro": int(spent or 0),
                 "reserved_micro": int(reserved or 0),
-                "breaker": {"state": state, "reason": _s(reason) if reason else None},
+                "breaker": {
+                    "state": state,
+                    "reason": _s(reason) if reason else None,
+                    "agent_open": run_agent in stopped,
+                },
             }
         )
     return runs

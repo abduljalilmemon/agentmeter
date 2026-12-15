@@ -310,12 +310,14 @@ function expiryNote(iso, nowMs) {
   if (left > 7 * 86400000) return null;
   return "Your token expires in " + duration(left) + ". Ask for a new one before then.";
 }
-// A run's breaker as the runs table shows it: [tag class, text].
+// A run's breaker as the runs table shows it: [tag class, text]. An open agent breaker
+// refuses every call of the run first, so it's shown even when the run's own is closed.
 function runBreaker(b) {
-  if (!b || b.state === "closed") return ["closed", "closed"];
-  if (b.state === "half_open") return ["half", "half-open"];
+  const agent = !!(b && b.agent_open);
+  if (!b || b.state === "closed") return agent ? ["open", "agent stopped"] : ["closed", "closed"];
+  if (b.state === "half_open") return agent ? ["open", "half-open, agent stopped"] : ["half", "half-open"];
   const why = { loop: "loop", step_cap: "step cap", budget: "budget" }[b.reason] || b.reason;
-  return ["open", why ? "open: " + why : "open"];
+  return ["open", (why ? "open: " + why : "open") + (agent ? ", agent stopped" : "")];
 }
 function actionLabel(e) {
   const name = {
