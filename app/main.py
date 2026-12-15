@@ -27,7 +27,7 @@ from app.events import ADMIN_DENIED, AUDIT_KEY, add_audit, decode
 from app.identity import RUN_ID_HEADER, IdentityError, is_valid_id, parse_identity
 from app.metrics import ProxyMetrics
 from app.pricing import PriceTable
-from app.report import run_report
+from app.report import recent_runs, run_report
 from app.report_page import CONSOLE_FILE
 from app.report_page import page as report_page
 from app.settle_journal import SettleJournal
@@ -73,7 +73,9 @@ def create_app(
         )
         app.state.budget = BudgetClient(app.state.redis, cfg)
         app.state.breaker = BreakerClient(app.state.redis, cfg)
-        app.state.scripts = CallScripts(app.state.redis, app.state.budget, app.state.breaker)
+        app.state.scripts = CallScripts(
+            app.state.redis, app.state.budget, app.state.breaker, cfg.run_ttl_seconds
+        )
         app.state.http = proxy.create_client(cfg.upstream_timeout_seconds, upstream_transport)
         sweeper = asyncio.create_task(
             run_sweeper(app.state.budget, cfg.sweep_interval_seconds, app.state.metrics)
@@ -198,6 +200,23 @@ def create_app(
             for n, b in zip(names, breakers, strict=True)
         ]
         return JSONResponse({"agents": agents})
+
+    @app.get("/admin/runs")
+    async def list_runs(
+        request: Request, count: int = 50, agent: str | None = None
+    ) -> JSONResponse:
+        """The runs with the most recent calls, newest first: ``count`` (1 to 200), all
+        runs or one ``agent``'s. Each with its agent, team, calls, money and breaker."""
+        if (denied := await _admin_denied(request, agent, "agent")) is not None:
+            return denied
+        if not 1 <= count <= RUNS_PAGE_MAX:
+            return JSONResponse({"detail": f"count must be 1 to {RUNS_PAGE_MAX}"}, status_code=400)
+        try:
+            runs = await recent_runs(request.app.state.redis, count, agent)
+        except (redis.RedisError, OSError):
+            log.exception("run list failed")
+            return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
+        return JSONResponse({"runs": runs})
 
     @app.get("/admin/budgets")
     async def list_budgets(request: Request) -> JSONResponse:
@@ -369,6 +388,7 @@ def create_app(
 
 
 AUDIT_PAGE_MAX = 1000
+RUNS_PAGE_MAX = 200
 EXPIRY_WARNING = timedelta(days=7)  # at startup, warn about tokens expiring this soon
 _STREAM_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
 

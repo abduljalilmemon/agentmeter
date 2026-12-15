@@ -225,6 +225,11 @@ CASES = {
     "barLevel(450000, 500000)": "warn",
     "barLevel(500000, 500000)": "danger",
     "barLevel(5, null)": "",
+    "runBreaker({state: 'closed', reason: null})": ["closed", "closed"],
+    "runBreaker({state: 'open', reason: 'step_cap'})": ["open", "open: step cap"],
+    "runBreaker({state: 'open', reason: 'loop'})": ["open", "open: loop"],
+    "runBreaker({state: 'half_open', reason: 'loop'})": ["half", "half-open"],
+    "runBreaker(null)": ["closed", "closed"],
 }
 
 

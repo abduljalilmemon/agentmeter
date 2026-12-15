@@ -17,6 +17,19 @@ from app.breaker import breaker_key, history_key, steps_key
 from app.budget import run_key, run_stats_key
 from app.config import MICRO_PER_USD
 
+RECENT_RUNS_KEY = "am:runs"  # ZSET: run id -> its last call, ms (admit.lua)
+RECENT_RUNS_MAX = 1000  # runs each recent-runs index keeps
+
+
+def recent_runs_key(agent: str | None = None) -> str:
+    """The recent-runs index: every run, or one agent's runs."""
+    return f"{RECENT_RUNS_KEY}:agent:{agent}" if agent else RECENT_RUNS_KEY
+
+
+def recent_runs_keys(agent: str | None) -> list[str]:
+    """The indexes a call of ``agent`` is recorded in."""
+    return [RECENT_RUNS_KEY, recent_runs_key(agent)] if agent else [RECENT_RUNS_KEY]
+
 
 def _usd(micro: int) -> float:
     return micro / MICRO_PER_USD  # display only, as in the 429 bodies
@@ -95,3 +108,43 @@ async def run_report(client: redis.Redis, run_id: str) -> dict[str, Any] | None:
         },
         "breaker_events": events,
     }
+
+
+async def recent_runs(
+    client: redis.Redis, count: int, agent: str | None = None
+) -> list[dict[str, Any]]:
+    """The newest ``count`` runs (or ``agent``'s), most recent call first: when, the
+    agent and team, calls settled, steps, the run's money and its breaker. Runs whose
+    data has expired are left out."""
+    rows = await client.zrevrange(recent_runs_key(agent), 0, count - 1, withscores=True)
+    async with client.pipeline(transaction=False) as pipe:
+        for run_id, _ in rows:
+            run_id = _s(run_id)
+            pipe.hmget(run_stats_key(run_id), "agent", "team", "calls")
+            pipe.hmget(run_key(run_id), "limit", "spent", "reserved")
+            pipe.hmget(breaker_key(run_id), "reason", "probe_ms")
+            pipe.get(steps_key(run_id))  # a run refused for budget has nothing else
+        replies = await pipe.execute()
+    runs = []
+    for i, (run_id, score) in enumerate(rows):
+        stats, budget, breaker, steps = replies[4 * i : 4 * i + 4]
+        if steps is None and not any(v is not None for v in (*stats, *budget, *breaker)):
+            continue  # expired
+        (run_agent, team, calls), (limit, spent, reserved) = stats, budget
+        reason, probe_ms = breaker
+        state = "closed" if reason is None else "half_open" if probe_ms is not None else "open"
+        runs.append(
+            {
+                "run_id": _s(run_id),
+                "last_call_ms": int(score),
+                "agent": _s(run_agent) if run_agent is not None else agent,
+                "team": _s(team) if team is not None else None,
+                "calls": int(calls or 0),
+                "steps": int(steps or 0),
+                "limit_micro": int(limit) if limit is not None else None,
+                "spent_micro": int(spent or 0),
+                "reserved_micro": int(reserved or 0),
+                "breaker": {"state": state, "reason": _s(reason) if reason else None},
+            }
+        )
+    return runs

@@ -245,6 +245,7 @@ Open `http://localhost:8080/admin/console` for the admin side as a page:
 ![Admin console with one stopped agent and the audit trail](admin-console.png)
 
 - **Budgets:** each agent in `budgets.agents` with its spend today against its daily limit, and each team in `budgets.teams` with its spend this month against its monthly limit, as bars (amber from 90%, red at the limit; money held by calls in flight striped). Days and months are UTC, as the budgets count them.
+- **Recent runs:** the 50 runs with the latest calls, all or one agent's (the filter lists the agents above): each links to its report and shows its agent, spend against its limit, calls, breaker (with why it opened) and when it last made a call. Runs refused on every call are listed too.
 - **Agents:** every agent in the config (`budgets.agents` and `loop.agents`) with its breaker: `open` (how many runs stopped it, when it opened, when it closes by itself, and a Reset button), `closed` (with how many stopped runs open it), or `off` (the agent breaker is off for that agent). An agent that's only named in `X-AM-Agent` headers can be looked up by name; looked-up agents stay listed in that tab.
 - **Audit trail:** `GET /admin/audit`, newest first, 50 at a time with "Load older": when, which operator (and whether with their old token), what was done or refused, to which run (linked to its report) or agent, and what it looked like before.
 - **Open a run:** goes to `/runs/<run id>/view`.
@@ -313,7 +314,7 @@ curl -X POST localhost:8080/admin/agents/support-bot/reset -H "Authorization: Be
 
 The agent reset closes the agent's breaker and forgets its counted runs. Each run's own breaker is left as it is.
 
-Three reads for the admin console, with the same access rules (read-only tokens included):
+Four reads for the admin console, with the same access rules (read-only tokens included):
 
 ```bash
 curl localhost:8080/admin/whoami -H "Authorization: Bearer $TOKEN"
@@ -329,7 +330,14 @@ curl localhost:8080/admin/budgets -H "Authorization: Bearer $TOKEN"
 #  "teams": [{"team": "platform", "limit_micro": 100000000, "spent_micro": 41250000, "reserved_micro": 120000}]}
 ```
 
-`/admin/budgets` reads the current UTC day's and month's keys; the limit is the configured one, and a name with no call yet in the period shows 0. `/admin/agents` lists the configured agents (`budgets.agents` and `loop.agents`), sorted, with the agent breaker as `GET /agents/{agent}/breaker` returns it and `runs_to_open`, the number of stopped runs that open it for that agent (0: off).
+```bash
+curl "localhost:8080/admin/runs?count=50&agent=support-bot" -H "Authorization: Bearer $TOKEN"
+# {"runs": [{"run_id": "ticket-4790", "last_call_ms": 1765760000000, "agent": "support-bot", "team": "platform",
+#   "calls": 3, "steps": 3, "limit_micro": 500000, "spent_micro": 18420, "reserved_micro": 0,
+#   "breaker": {"state": "closed", "reason": null}}, ...]}
+```
+
+`/admin/runs` lists runs newest first by their last call (`count` 1 to 200, default 50; `agent` for one agent's). Every call records its run in `am:runs` (and `am:runs:agent:{agent}`) in `admit.lua`, before the breaker check, so stopped runs are listed. Each index keeps the newest 1,000 runs and drops runs past `run_ttl_seconds`; a listed run whose data has expired is left out. `/admin/budgets` reads the current UTC day's and month's keys; the limit is the configured one, and a name with no call yet in the period shows 0. `/admin/agents` lists the configured agents (`budgets.agents` and `loop.agents`), sorted, with the agent breaker as `GET /agents/{agent}/breaker` returns it and `runs_to_open`, the number of stopped runs that open it for that agent (0: off).
 
 ## Configuration
 
@@ -458,6 +466,7 @@ Budget state in Redis (all values integer micro-USD):
 | `am:events` | the event stream (consumer group `am:alerts`) |
 | `am:alerts:dead` | alerts that failed `alerts.max_attempts` times |
 | `am:audit` | `admin_action` events (the audit trail), capped by `events.audit_maxlen` |
+| `am:runs`, `am:runs:agent:{agent}` | sorted sets: run id → its last call (ms), all runs and one agent's; written by every call (`admit.lua`), refused ones included; the newest 1,000, none older than `run_ttl_seconds` |
 | `am:run:{run_id}:stats` | the run report's totals: `calls`, tokens, `cost_micro`, `estimate_micro`, `agent`, `team`; expires with the run |
 | `am:run:{run_id}:breaker` | the run's last 20 breaker events (JSON); expires with the run |
 

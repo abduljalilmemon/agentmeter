@@ -205,6 +205,12 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - The console's **Budgets** card: one bar per agent and team (amber from 90%, red at the limit, money in flight striped), money formatted from the micro-USD integers with BigInt like the run report.
   - Tests: `tests/test_console_budgets.py` (5: spend through the proxy, reserved money and only the current period, nothing configured, access, Redis down) and the money helpers in `tests/test_admin_console.py`. 7 mutations; 6 fail a test. The survivor is in the card's rendering code, which the tests don't run (they run the pure helpers); checked in headless Chrome instead.
   - No new dependencies.
+- Console recent runs (2026-12-15).
+  - **Index:** `admit.lua` records every call's run in `am:runs` and, with an agent, `am:runs:agent:{agent}` (ZSETs, run id → last call in ms by Redis `TIME`), before the gate, so runs stopped by a breaker or refused for budget are listed. Each index drops runs older than `run_ttl_seconds`, keeps the newest `RECENT_RUNS_MAX` (1,000) and expires with the run TTL. Inside the existing admit script, so no extra round trip per call. `admit.lua`'s ARGV now starts with the index count, run id, cap and TTL.
+  - **`GET /admin/runs?count=&agent=`** (count 1 to 200): newest first, each with agent, team, calls, steps, limit, spent, reserved and breaker state (`closed`, `open`, `half_open`) and reason, in one pipelined read. Runs with no data left are skipped; a run refused for budget is kept (its step count shows it).
+  - The console's **Recent runs** card (50, filter by agent, links to the run reports).
+  - Tests: `tests/test_recent_runs.py` (8) and the breaker-label helper in `tests/test_admin_console.py`. 8 mutations; after two test fixes (the cap test also removed the old entry the age test relied on; nothing covered `half_open`) each fails a test.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

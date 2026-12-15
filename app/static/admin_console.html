@@ -125,6 +125,11 @@ a { color: var(--accent); }
 .bar .reserved { background: repeating-linear-gradient(-45deg, var(--bar-reserved) 0 6px, transparent 6px 10px); }
 .bar.warn .spent { background: var(--warn); }
 .bar.danger .spent { background: var(--danger); }
+.tag.half { color: var(--warn); background: var(--warn-bg); }
+select {
+  font: inherit; font-size: .88rem; padding: 3px 8px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); text-transform: none; letter-spacing: 0;
+}
 
 #message { text-align: center; padding: 40px 20px; }
 #message h2 { display: block; text-transform: none; letter-spacing: 0; font-size: 1.2rem; color: var(--text); }
@@ -193,6 +198,20 @@ a { color: var(--accent); }
       <h2 id="budgets-title">Budgets</h2>
       <p class="empty" id="budgets-empty" hidden>No agent or team budgets in the config.</p>
       <div id="budgets-list"></div>
+    </section>
+
+    <section class="card" aria-labelledby="runs-title">
+      <h2 id="runs-title">Recent runs
+        <select id="runs-agent" aria-label="Show the runs of"><option value="">All agents</option></select>
+      </h2>
+      <p class="empty" id="runs-empty" hidden>No runs yet.</p>
+      <div class="scroll">
+        <table id="runs" hidden>
+          <thead><tr><th>Run</th><th>Agent</th><th>Spent</th><th class="hide-sm">Calls</th><th>Breaker</th><th>Last call</th></tr></thead>
+          <tbody id="runs-body"></tbody>
+        </table>
+      </div>
+      <p class="hint">The 50 runs with the latest calls, refused calls included. Runs drop off when their data expires.</p>
     </section>
 
     <section class="card" aria-labelledby="agents-title">
@@ -290,6 +309,13 @@ function expiryNote(iso, nowMs) {
   if (left <= 0) return "Your token has expired.";
   if (left > 7 * 86400000) return null;
   return "Your token expires in " + duration(left) + ". Ask for a new one before then.";
+}
+// A run's breaker as the runs table shows it: [tag class, text].
+function runBreaker(b) {
+  if (!b || b.state === "closed") return ["closed", "closed"];
+  if (b.state === "half_open") return ["half", "half-open"];
+  const why = { loop: "loop", step_cap: "step cap", budget: "budget" }[b.reason] || b.reason;
+  return ["open", why ? "open: " + why : "open"];
 }
 function actionLabel(e) {
   const name = {
@@ -406,7 +432,7 @@ async function load() {
     me = who.body;
     renderWho();
     show("console");
-    await Promise.all([loadBudgets(), loadAgents(), loadAudit()]);
+    await Promise.all([loadBudgets(), loadAgents(), loadRuns(), loadAudit()]);
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
   } catch (e) {
     if (e instanceof Unreachable) message("Can't reach the proxy", "The request failed before it got an answer. Is AgentMeter running?");
@@ -477,6 +503,63 @@ function budgetRow(name, b) {
   return row;
 }
 
+// --- recent runs ---
+const RUNS_PAGE = 50;
+async function loadRuns() {
+  const agent = $("runs-agent").value;
+  let path = "/admin/runs?count=" + RUNS_PAGE;
+  if (agent) path += "&agent=" + encodeURIComponent(agent);
+  const r = await api(path);
+  if (!r.ok) { toast("Runs unavailable: HTTP " + r.status); return; }
+  const body = $("runs-body");
+  body.replaceChildren();
+  const now = Date.now();
+  for (const run of r.body.runs) {
+    const row = document.createElement("tr");
+    const id = el("td", "mono");
+    if (isValidId(run.run_id)) {
+      const link = el("a", "", run.run_id);
+      link.href = "/runs/" + encodeURIComponent(run.run_id) + "/view";
+      id.appendChild(link);
+    } else {
+      id.textContent = run.run_id;
+    }
+    row.appendChild(id);
+    row.appendChild(el("td", "mono", run.agent || "—"));
+    const spent = el("td", "num");
+    spent.appendChild(el("b", "", formatUsd(run.spent_micro)));
+    if (run.limit_micro !== null) spent.appendChild(el("span", "muted", " of " + formatUsd(run.limit_micro)));
+    row.appendChild(spent);
+    row.appendChild(el("td", "num hide-sm", formatInt(run.calls)));
+    const [cls, text] = runBreaker(run.breaker);
+    const state = el("td");
+    state.appendChild(el("span", "tag " + cls, text));
+    row.appendChild(state);
+    const when = el("td", "num when", relativeTime(run.last_call_ms, now));
+    when.title = new Date(run.last_call_ms).toLocaleString();
+    row.appendChild(when);
+    body.appendChild(row);
+  }
+  $("runs").hidden = r.body.runs.length === 0;
+  $("runs-empty").hidden = r.body.runs.length !== 0;
+  $("runs-empty").textContent = agent ? "No recent runs for agent " + agent + "." : "No runs yet.";
+}
+
+// The filter offers the agents the console knows (configured or looked up).
+function agentOptions(names) {
+  const select = $("runs-agent");
+  const current = select.value;
+  const all = el("option", "", "All agents");
+  all.value = "";
+  select.replaceChildren(all);
+  for (const name of names) {
+    const o = el("option", "", name);
+    o.value = name;
+    select.appendChild(o);
+  }
+  select.value = names.includes(current) ? current : "";
+}
+
 // --- agents ---
 async function loadAgents() {
   const list = await api("/admin/agents");
@@ -489,6 +572,7 @@ async function loadAgents() {
   }));
   for (const r of extra) if (r) rows.push(r);
   renderAgents(rows);
+  agentOptions(rows.map((a) => a.agent));
 }
 
 function renderAgents(rows) {
@@ -649,6 +733,9 @@ $("agent-form").addEventListener("submit", async (event) => {
   remember(agent);
   $("agent").value = "";
   load();
+});
+$("runs-agent").addEventListener("change", () => {
+  loadRuns().catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });
 });
 $("older").addEventListener("click", () => {
   loadAudit(true).catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });

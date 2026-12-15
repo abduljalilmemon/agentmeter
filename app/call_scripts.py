@@ -26,6 +26,7 @@ from app.breaker import BreakerClient, GateResult, ProbeResult
 from app.budget import SETTLE_RESULTS, BudgetClient, Rejection, Reservation, SettleResult
 from app.identity import Identity
 from app.lua_source import compose
+from app.report import RECENT_RUNS_MAX, recent_runs_keys
 
 __all__ = ["CallScripts", "Finished", "compose"]
 
@@ -41,9 +42,16 @@ class Finished:
 
 
 class CallScripts:
-    def __init__(self, client: redis.Redis, budget: BudgetClient, breaker: BreakerClient) -> None:
+    def __init__(
+        self,
+        client: redis.Redis,
+        budget: BudgetClient,
+        breaker: BreakerClient,
+        run_ttl_seconds: int = 7 * 86_400,
+    ) -> None:
         self._budget = budget
         self._breaker = breaker
+        self._run_ttl_ms = run_ttl_seconds * 1000
         self._admit = client.register_script(
             compose("admit", "agenttrip", "thresholds", "gate", "reserve")
         )
@@ -68,9 +76,19 @@ class CallScripts:
         gate_keys, gate_args = self._breaker.gate_call(
             identity.run_id, identity.agent, fingerprint, identity.team, reservation.id
         )
+        index_keys = recent_runs_keys(identity.agent)
         reply = await self._admit(
-            keys=[*gate_keys, *resv_keys],
-            args=[len(gate_keys), len(gate_args), *gate_args, *resv_args],
+            keys=[*gate_keys, *resv_keys, *index_keys],
+            args=[
+                len(gate_keys),
+                len(gate_args),
+                len(index_keys),
+                identity.run_id,
+                RECENT_RUNS_MAX,
+                self._run_ttl_ms,
+                *gate_args,
+                *resv_args,
+            ],
         )
         gate = self._breaker.gate_outcome(reply[0])
         if not gate.allowed:

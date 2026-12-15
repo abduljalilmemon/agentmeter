@@ -166,7 +166,7 @@ A refused call gets HTTP status **429** with a normal OpenAI-style error, so the
 
   ![Run report page for a run stopped by the loop breaker](docs/run-report.png)
 
-- **Admin console:** open `http://localhost:8080/admin/console`. It shows each agent's and team's spend against its budget, lists your agents and whether each one is stopped (with a reset button), shows who reset what and when, and opens any run's report. A read-only token sees everything but can't reset.
+- **Admin console:** open `http://localhost:8080/admin/console`. It shows each agent's and team's spend against its budget, the latest runs (with links to their reports), lists your agents and whether each one is stopped (with a reset button), shows who reset what and when, and opens any run's report. A read-only token sees everything but can't reset.
 
   ![Admin console with one stopped agent and the audit trail](docs/admin-console.png)
 
