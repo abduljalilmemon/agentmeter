@@ -259,6 +259,23 @@ class EventsConfig(_Model):
 
 _OPERATOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 LEGACY_OPERATOR = "admin"  # the operator name of the single admin_token
+METRICS_OPERATOR = "metrics"  # the operator name of metrics_token
+
+
+def _parse_expiry(v: Any) -> Any:
+    """A token expiry as configured: a date means 00:00 UTC that day, empty means none."""
+    if isinstance(v, str):
+        v = v.strip() or None
+        if v is not None and len(v) == 10:  # 2027-01-31
+            v = date.fromisoformat(v)
+    if isinstance(v, date) and not isinstance(v, datetime):
+        return datetime.combine(v, time(), UTC)
+    return v
+
+
+def _as_utc(v: datetime | None) -> datetime | None:
+    """A time without a zone is UTC."""
+    return v.replace(tzinfo=UTC) if v is not None and v.tzinfo is None else v
 
 
 class OperatorToken(_Model):
@@ -287,18 +304,12 @@ class OperatorToken(_Model):
     @field_validator("expires", "previous_expires", mode="before")
     @classmethod
     def _expiry(cls, v: Any) -> Any:
-        if isinstance(v, str):
-            v = v.strip() or None
-            if v is not None and len(v) == 10:  # 2027-01-31
-                v = date.fromisoformat(v)
-        if isinstance(v, date) and not isinstance(v, datetime):
-            return datetime.combine(v, time(), UTC)
-        return v
+        return _parse_expiry(v)
 
     @field_validator("expires", "previous_expires")
     @classmethod
     def _utc(cls, v: datetime | None) -> datetime | None:
-        return v.replace(tzinfo=UTC) if v is not None and v.tzinfo is None else v
+        return _as_utc(v)
 
     @model_validator(mode="after")
     def _previous_expiry(self) -> OperatorToken:
@@ -309,7 +320,7 @@ class OperatorToken(_Model):
 
 @dataclass(frozen=True, slots=True)
 class Credential:
-    operator: str  # who: an admin_tokens name, or "admin" for admin_token
+    operator: str  # who: an admin_tokens name, "admin" (admin_token) or "metrics"
     kind: str  # "current" or "previous" (being rotated out)
     secret: SecretStr
     scope: str = "admin"  # "admin" (read and act), "read" (read only), "metrics"
@@ -357,6 +368,11 @@ class Settings(BaseSettings):
     # its current token set.
     admin_token_previous: SecretStr | None = None
     metrics_token_previous: SecretStr | None = None
+    # From then on that token is refused: a date (00:00 UTC) or a time (UTC without a zone).
+    admin_token_expires: datetime | None = None
+    admin_token_previous_expires: datetime | None = None
+    metrics_token_expires: datetime | None = None
+    metrics_token_previous_expires: datetime | None = None
     # Named admin tokens, one per operator, so the audit trail says who acted:
     # {alice: "<token>"} or {alice: {token: "<new>", previous: "<old>"}}. An entry with
     # an empty token is ignored. admin_token still works, as the operator "admin".
@@ -410,6 +426,27 @@ class Settings(BaseSettings):
     def _empty_token_is_none(cls, v: Any) -> Any:
         return None if v is None or (isinstance(v, str) and not v.strip()) else v
 
+    @field_validator(
+        "admin_token_expires",
+        "admin_token_previous_expires",
+        "metrics_token_expires",
+        "metrics_token_previous_expires",
+        mode="before",
+    )
+    @classmethod
+    def _expiry(cls, v: Any) -> Any:
+        return _parse_expiry(v)
+
+    @field_validator(
+        "admin_token_expires",
+        "admin_token_previous_expires",
+        "metrics_token_expires",
+        "metrics_token_previous_expires",
+    )
+    @classmethod
+    def _utc(cls, v: datetime | None) -> datetime | None:
+        return _as_utc(v)
+
     @field_validator("admin_tokens", mode="before")
     @classmethod
     def _drop_empty_operators(cls, v: Any) -> Any:
@@ -439,10 +476,10 @@ class Settings(BaseSettings):
     def admin_credentials(self) -> list[Credential]:
         """Every admin token, with its operator and whether it's being rotated out."""
         creds = [
-            Credential(LEGACY_OPERATOR, kind, secret)
-            for kind, secret in (
-                ("current", self.admin_token),
-                ("previous", self.admin_token_previous),
+            Credential(LEGACY_OPERATOR, kind, secret, expires=expires)
+            for kind, secret, expires in (
+                ("current", self.admin_token, self.admin_token_expires),
+                ("previous", self.admin_token_previous, self.admin_token_previous_expires),
             )
             if secret is not None
         ]
@@ -456,12 +493,25 @@ class Settings(BaseSettings):
                 )
         return creds
 
+    def metrics_credentials(self) -> list[Credential]:
+        """metrics_token and the one it replaces, if set: /metrics only."""
+        return [
+            Credential(METRICS_OPERATOR, kind, secret, "metrics", expires)
+            for kind, secret, expires in (
+                ("current", self.metrics_token, self.metrics_token_expires),
+                ("previous", self.metrics_token_previous, self.metrics_token_previous_expires),
+            )
+            if secret is not None
+        ]
+
     @model_validator(mode="after")
     def _distinct_admin_tokens(self) -> Settings:
-        if self.admin_token is not None and LEGACY_OPERATOR in self.admin_tokens:
-            raise ValueError(
-                f"admin_tokens: {LEGACY_OPERATOR!r} is the name of admin_token; choose another"
-            )
+        named = (("admin_token", LEGACY_OPERATOR), ("metrics_token", METRICS_OPERATOR))
+        for name, operator in named:
+            if getattr(self, name) is not None and operator in self.admin_tokens:
+                raise ValueError(
+                    f"admin_tokens: {operator!r} is the name of {name}; choose another"
+                )
         values = [c.secret.get_secret_value() for c in self.admin_credentials()]
         if len(set(values)) != len(values):
             raise ValueError("two admin tokens are the same: each must be distinct")
@@ -470,8 +520,10 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _reservation_outlives_calls(self) -> Settings:
         for name in ("admin_token", "metrics_token"):
-            if getattr(self, f"{name}_previous") is not None and getattr(self, name) is None:
-                raise ValueError(f"{name}_previous is set without {name}")
+            needs = (("_previous", ""), ("_expires", ""), ("_previous_expires", "_previous"))
+            for field, other in needs:
+                if getattr(self, name + field) is not None and getattr(self, name + other) is None:
+                    raise ValueError(f"{name}{field} is set without {name}{other}")
         if self.reservation_ttl_seconds <= self.upstream_timeout_seconds:
             raise ValueError("reservation_ttl_seconds must exceed upstream_timeout_seconds")
         if self.reservation_heartbeat_seconds >= self.reservation_ttl_seconds:

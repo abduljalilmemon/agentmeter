@@ -155,3 +155,106 @@ def test_a_token_expires_at_its_time() -> None:
 def test_bad_expiry_is_rejected(entry: dict, error: str) -> None:
     with pytest.raises(ValueError, match=error):
         Settings(admin_tokens={"alice": entry})
+
+
+def test_the_single_admin_token_expires(redis_db: redis.Redis) -> None:
+    settings = {
+        "admin_token": "new",
+        "admin_token_expires": PAST,
+        "admin_token_previous": "old",
+        "admin_token_previous_expires": LATER,
+    }
+    with client(**settings) as c:
+        refused = c.post("/admin/runs/r1/reset", headers=bearer("new"))
+        assert c.post("/admin/runs/r1/reset", headers=bearer("old")).status_code == 200
+        whoami = c.get("/admin/whoami", headers=bearer("old")).json()
+    assert refused.status_code == 401 and refused.json()["detail"] == "Token expired"
+    assert [(f["operator"], f["token"]) for _, f in redis_db.xrange(AUDIT_KEY)] == [
+        ("admin", "previous")
+    ]
+    assert datetime.fromisoformat(whoami["expires"]) == datetime.fromisoformat(LATER)
+
+
+def test_the_metrics_token_expires() -> None:
+    settings = {
+        "metrics_token": "m-new",
+        "metrics_token_previous": "m-old",
+        "metrics_token_previous_expires": PAST,
+        "metrics_token_expires": LATER,
+    }
+    with client(**settings) as c:
+        old = c.get("/metrics", headers=bearer("m-old"))
+        assert c.get("/metrics", headers=bearer("m-new")).status_code == 200
+        expired = sample(c, "am_auth_expired_token_total", {"scope": "metrics"})
+    assert old.status_code == 401 and old.json()["detail"] == "Token expired"
+    assert expired == 1
+
+
+def test_single_token_expiries_are_exported_and_warned(caplog: pytest.LogCaptureFixture) -> None:
+    settings = {
+        "admin_token": "a",
+        "admin_token_expires": SOON,
+        "metrics_token": "m",
+        "metrics_token_expires": LATER,
+        "metrics_token_previous": "o",
+        "metrics_token_previous_expires": PAST,
+    }
+    gauge = "am_auth_token_expiry_timestamp_seconds"
+    with caplog.at_level(logging.WARNING, logger="agentmeter"), client(**settings) as c:
+        admin = sample(c, gauge, {"operator": "admin", "token": "current"})
+        metrics = sample(c, gauge, {"operator": "metrics", "token": "current"})
+        previous = sample(c, gauge, {"operator": "metrics", "token": "previous"})
+    assert admin == datetime.fromisoformat(SOON).timestamp()
+    assert metrics == datetime.fromisoformat(LATER).timestamp()
+    assert previous == datetime.fromisoformat(PAST).timestamp()
+    lines = [r.getMessage() for r in caplog.records if " token operator=" in r.getMessage()]
+    assert len(lines) == 2
+    assert "admin token operator=admin token=current expires" in lines[0]
+    assert "metrics token operator=metrics token=previous expired" in lines[1]
+
+
+def test_single_token_expiry_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTMETER_ADMIN_TOKEN", "env-a")
+    monkeypatch.setenv("AGENTMETER_ADMIN_TOKEN_EXPIRES", "2027-01-31")
+    monkeypatch.setenv("AGENTMETER_METRICS_TOKEN", "env-m")
+    monkeypatch.setenv("AGENTMETER_METRICS_TOKEN_EXPIRES", "2027-01-31T12:00:00")
+    s = Settings()
+    [admin], [metrics] = s.admin_credentials(), s.metrics_credentials()
+    assert admin.expires == datetime(2027, 1, 31, tzinfo=UTC)
+    assert metrics.expires == datetime(2027, 1, 31, 12, tzinfo=UTC)
+    assert (metrics.operator, metrics.scope) == ("metrics", "metrics")
+
+
+@pytest.mark.parametrize(
+    ("settings", "error"),
+    [
+        (
+            {"admin_token_expires": "2027-01-31"},
+            r"admin_token_expires is set without admin_token \[",
+        ),
+        (
+            {"admin_token": "a", "admin_token_previous_expires": "2027-01-31"},
+            "admin_token_previous_expires is set without admin_token_previous",
+        ),
+        ({"metrics_token_expires": "2027-01-31"}, "metrics_token_expires is set without"),
+        (
+            {"metrics_token": "m", "metrics_token_previous_expires": "2027-01-31"},
+            "metrics_token_previous_expires is set without metrics_token_previous",
+        ),
+        ({"admin_token": "a", "admin_token_expires": "soon"}, "admin_token_expires"),
+        (
+            {"metrics_token": "m", "admin_tokens": {"metrics": "x"}},
+            "'metrics' is the name of metrics_token",
+        ),
+    ],
+)
+def test_bad_single_token_expiry_is_rejected(settings: dict, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        Settings(**settings)
+
+
+def test_an_empty_single_token_expiry_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ${VAR} of an unset variable gives "": no expiry, not a config error.
+    monkeypatch.setenv("AGENTMETER_METRICS_TOKEN_EXPIRES", "")
+    s = Settings(admin_token="a", admin_token_expires=" ", metrics_token="m")
+    assert s.admin_token_expires is None and s.metrics_token_expires is None

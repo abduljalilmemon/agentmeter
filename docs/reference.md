@@ -181,7 +181,7 @@ Every proxy replica serves `GET /metrics`. It's open by default, as Prometheus s
 | `am_settle_failures_total` | counter | none | Settles given up on after their retries (Redis unreachable for too long, a full retry queue, or a shutdown): that call's cost was not recorded. |
 | `am_settles_pending` | gauge | none | Failed settles waiting for a retry. |
 | `am_auth_previous_token_total` | counter | `scope` (`admin`, `metrics`) | Requests authorized with a token being rotated out (`admin_token_previous`, `metrics_token_previous`). When it stops growing, every client has the new token. |
-| `am_auth_expired_token_total` | counter | `scope` (`admin`, `metrics`) | Requests refused because their operator token had expired (`expires`, `previous_expires`). |
+| `am_auth_expired_token_total` | counter | `scope` (`admin`, `metrics`) | Requests refused because their token had expired (`expires`, `previous_expires`, or a `*_token_expires` setting). |
 | `am_auth_token_expiry_timestamp_seconds` | gauge | `operator`, `token` (`current`, `previous`) | When each operator token with an expiry stops working (unix seconds). Alert on `am_auth_token_expiry_timestamp_seconds - time() < 7 * 86400`. |
 | `am_alerts_delivered_total` | counter | none | Worker: alerts the webhook accepted (2xx). |
 | `am_alerts_dead_total` | counter | none | Worker: alerts dead-lettered after `alerts.max_attempts`. |
@@ -286,7 +286,7 @@ Each is a name (letters, digits, `.`, `_`, `-`; up to 64) and a token, or `{toke
 
 **Read-only operators.** `scope: read` in an operator's entry (`{token: ${DASH_TOKEN}, scope: read}`) lets that token read run reports, agent breakers, `GET /admin/audit` and `/metrics`, but not reset anything: a reset answers 403 and is recorded as `admin_denied`. The default scope is `admin` (read and act), and `admin_token` is always `admin`.
 
-**Expiry.** `expires` in an operator's entry, and `previous_expires` for the token being rotated out, stop that token working from then on: it gets 401 with `"detail": "Token expired"` and counts in `am_auth_expired_token_total`. A date (`expires: 2027-01-31`) means 00:00 UTC on that day, so the token works through 2027-01-30; a time without a zone is UTC. Each expiry is exported as `am_auth_token_expiry_timestamp_seconds{operator,token}`, and at startup the proxy logs a warning for every token that has expired or expires within 7 days. `admin_token` and `metrics_token` have no expiry; use an operator token when you need one.
+**Expiry.** `expires` in an operator's entry, and `previous_expires` for the token being rotated out, stop that token working from then on: it gets 401 with `"detail": "Token expired"` and counts in `am_auth_expired_token_total`. A date (`expires: 2027-01-31`) means 00:00 UTC on that day, so the token works through 2027-01-30; a time without a zone is UTC. Each expiry is exported as `am_auth_token_expiry_timestamp_seconds{operator,token}`, and at startup the proxy logs a warning for every token that has expired or expires within 7 days. The single tokens expire the same way with `admin_token_expires`, `admin_token_previous_expires`, `metrics_token_expires` and `metrics_token_previous_expires` (for example `AGENTMETER_ADMIN_TOKEN_EXPIRES=2027-01-31`); in the gauge they are the operators `admin` and `metrics`, so neither name can be used in `admin_tokens` while that token is set.
 
 ```yaml
 admin_tokens:
@@ -405,9 +405,11 @@ events:
 | `admin_token` | unset | Bearer token for `POST /admin/runs/{id}/reset`, `GET /runs/{id}` and the run page. Unset or empty disables them (404). Prefer setting it with `AGENTMETER_ADMIN_TOKEN`. |
 | `admin_tokens.<operator>` | none | A named admin token, `token` or `{token, previous, scope}`: the audit trail records the operator. `scope`: `admin` (default) or `read` (no resets). `expires`, `previous_expires`: a date (00:00 UTC) or time from which that token is refused. See [Admin](#admin). |
 | `admin_token_previous` | unset | For rotation: the token being replaced, accepted next to `admin_token` until removed. Needs `admin_token`. See [Rotating a token](#rotating-a-token). |
+| `admin_token_expires`, `admin_token_previous_expires` | unset | A date (00:00 UTC) or time from which `admin_token` (or `admin_token_previous`) is refused with `"Token expired"`. Each needs its token. See [Expiry](#admin). |
 | `settle_journal` | unset | A file on local disk that keeps failed settles across a restart; replayed at the next start. One file per replica, never shared. Unset: failed settles are retried from memory only. |
 | `metrics_token` | unset | Bearer token for `GET /metrics` (the admin token is accepted too). Unset or empty: `/metrics` is open. Prefer `AGENTMETER_METRICS_TOKEN`. |
 | `metrics_token_previous` | unset | The same for `metrics_token` (`admin_token_previous` is accepted on `/metrics` too). |
+| `metrics_token_expires`, `metrics_token_previous_expires` | unset | The same expiry for `metrics_token` and `metrics_token_previous`. |
 | `alerts.thresholds` | `[0.5, 0.75, 0.9]` | Alert thresholds as ratios, stored as integer basis points. Strictly increasing, finer than 1 bp is rejected. |
 | `alerts.committed_thresholds` | `[]` | Early-warning thresholds on spent plus reserved, checked when a call is admitted (`threshold_committed`). Same rules as `thresholds`. Empty: off. |
 | `alerts.webhook_url` | unset | Slack-compatible incoming webhook for the worker. Unset or empty: alerts are only logged. |

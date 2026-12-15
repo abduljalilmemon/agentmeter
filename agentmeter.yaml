@@ -28,6 +28,7 @@ loop:
 # admin_token: set AGENTMETER_ADMIN_TOKEN to enable POST /admin/runs/{id}/reset and GET /runs/{id}
 # metrics_token: set AGENTMETER_METRICS_TOKEN to require a bearer token on GET /metrics
 # admin_token_previous / metrics_token_previous: the old token, still accepted while rotating
+# admin_token_expires / metrics_token_expires (and *_previous_expires): refused from then on
 # admin_tokens: one token per operator, named in the audit trail (GET /admin/audit), e.g.
 #   {alice: ${ALICE_TOKEN}, deploy-bot: {token: ${DEPLOY_TOKEN}, previous: ${DEPLOY_OLD}}}
 #   scope: read makes an operator read-only, e.g. {dashboard: {token: ${DASH}, scope: read}}

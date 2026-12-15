@@ -110,12 +110,8 @@ def create_app(
         token) is required, as the metrics name agents and teams and show their spend."""
         cfg: Settings = request.app.state.settings
         if cfg.metrics_token is not None:
-            creds = [Credential("metrics", "current", cfg.metrics_token, "metrics")]
-            if cfg.metrics_token_previous is not None:
-                creds.append(
-                    Credential("metrics", "previous", cfg.metrics_token_previous, "metrics")
-                )
-            if not _authorized(request, [*creds, *cfg.admin_credentials()], "metrics"):
+            creds = [*cfg.metrics_credentials(), *cfg.admin_credentials()]
+            if not _authorized(request, creds, "metrics"):
                 return _unauthorized(request, "Invalid or missing metrics token")
         return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
@@ -403,16 +399,17 @@ def _warm_tokenizers(models: list[str]) -> None:
 
 
 def _token_expiries(cfg: Settings, metrics: ProxyMetrics) -> None:
-    """Export each admin token's expiry, and warn about tokens that have expired or
-    expire within a week."""
+    """Export each admin and metrics token's expiry, and warn about tokens that have
+    expired or expire within a week."""
     now = datetime.now(UTC)
-    for cred in cfg.admin_credentials():
+    for cred in [*cfg.admin_credentials(), *cfg.metrics_credentials()]:
         if cred.expires is None:
             continue
         metrics.token_expiry.labels(cred.operator, cred.kind).set(cred.expires.timestamp())
         if cred.expires - now < EXPIRY_WARNING:
             log.warning(
-                "admin token operator=%s token=%s %s %s",
+                "%s token operator=%s token=%s %s %s",
+                "metrics" if cred.scope == "metrics" else "admin",
                 cred.operator,
                 cred.kind,
                 "expired" if cred.expired(now) else "expires",
