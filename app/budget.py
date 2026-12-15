@@ -18,6 +18,9 @@ Levels:
 Expiry (EXPIREAT, absolute):
 - run keys: now + ``run_ttl_seconds``, refreshed on every reserve (a busy run never expires).
 - agent / team keys: end of their UTC period + PERIOD_GRACE_SECONDS.
+
+Periods (and these expiries) follow the Redis server's clock (app/clock.py), so every
+replica names the same day and month whatever its own clock says.
 - reservations: their score in ``am:resv`` is Redis TIME + ``reservation_ttl_seconds``.
   Long streams push it forward (extend.lua, every ``reservation_heartbeat_seconds``). The
   sweeper (sweep.lua, app/sweeper.py) releases any reservation whose score has passed
@@ -44,7 +47,7 @@ from __future__ import annotations
 import calendar
 import enum
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -175,9 +178,16 @@ def _s(value: object) -> str:
 
 
 class BudgetClient:
-    def __init__(self, client: redis.Redis, settings: Settings) -> None:
+    def __init__(
+        self,
+        client: redis.Redis,
+        settings: Settings,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
         self._redis = client
         self._settings = settings
+        # The time periods are named from: the Redis server's (RedisClock.now) in the proxy.
+        self.now = clock or (lambda: datetime.now(UTC))
         self._ttl_ms = settings.reservation_ttl_seconds * 1000
         self._reserve = client.register_script(compose("reserve", "thresholds"))
         self._settle = client.register_script(compose("settle", "thresholds"))
@@ -189,7 +199,7 @@ class BudgetClient:
         return client.register_script(source(name))
 
     def levels(self, identity: Identity, now: datetime | None = None) -> tuple[Level, ...]:
-        now = now or datetime.now(UTC)
+        now = now or self.now()
         budgets = self._settings.budgets
         run_limit = identity.run_budget if identity.run_budget is not None else budgets.default_run
         levels = [

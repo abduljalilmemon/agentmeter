@@ -100,7 +100,7 @@ class ProxyMetrics:
         )
         self.expired_token = Counter(
             "am_auth_expired_token",
-            "Requests refused because their token has expired (admin_tokens expires)",
+            "Requests refused because their token has expired",
             ["scope"],
             registry=r,
         )
@@ -108,6 +108,12 @@ class ProxyMetrics:
             "am_auth_token_expiry_timestamp_seconds",
             "When each admin token with an expiry stops working (unix seconds)",
             ["operator", "token"],
+            registry=r,
+        )
+        self.clock_offset = Gauge(
+            "am_redis_clock_offset_seconds",
+            "The Redis server's clock minus this replica's, last measured (budget days and "
+            "months follow the Redis clock)",
             registry=r,
         )
         self.requests = Counter(

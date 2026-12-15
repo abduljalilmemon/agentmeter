@@ -21,6 +21,7 @@ from app.breaker import BreakerClient
 from app.budget import BudgetClient, LevelState, agent_key, team_key
 from app.call_scripts import CallScripts
 from app.chat import StreamHook, handle_chat, log_stream_result
+from app.clock import RedisClock
 from app.config import Credential, Settings, load_settings
 from app.estimate import encoding_for
 from app.events import ADMIN_DENIED, AUDIT_KEY, add_audit, decode
@@ -71,7 +72,9 @@ def create_app(
             socket_connect_timeout=REDIS_TIMEOUT_S,
             socket_timeout=REDIS_TIMEOUT_S,
         )
-        app.state.budget = BudgetClient(app.state.redis, cfg)
+        app.state.clock = RedisClock(app.state.redis, app.state.metrics.clock_offset.set)
+        await app.state.clock.sync()  # before the first call names a day
+        app.state.budget = BudgetClient(app.state.redis, cfg, app.state.clock.now)
         app.state.breaker = BreakerClient(app.state.redis, cfg)
         app.state.scripts = CallScripts(
             app.state.redis, app.state.budget, app.state.breaker, cfg.run_ttl_seconds
@@ -80,6 +83,7 @@ def create_app(
         sweeper = asyncio.create_task(
             run_sweeper(app.state.budget, cfg.sweep_interval_seconds, app.state.metrics)
         )
+        clock = asyncio.create_task(app.state.clock.run())
         # Failed settles are retried for half the settled tombstone's life (settle_retry.py).
         app.state.settle_retries = SettleRetries(
             app.state.scripts,
@@ -92,7 +96,7 @@ def create_app(
         try:
             yield
         finally:
-            for task in (sweeper, retrier):
+            for task in (sweeper, retrier, clock):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
@@ -222,7 +226,7 @@ def create_app(
         if (denied := await _admin_denied(request, None)) is not None:
             return denied
         cfg: Settings = request.app.state.settings
-        now = datetime.now(UTC)
+        now = request.app.state.budget.now()  # the Redis clock, as the keys are named
         agents = sorted(n for n in cfg.budgets.agents if is_valid_id(n))
         teams = sorted(n for n in cfg.budgets.teams if is_valid_id(n))
         keys = [agent_key(n, now) for n in agents] + [team_key(n, now) for n in teams]

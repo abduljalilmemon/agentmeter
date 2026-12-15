@@ -220,6 +220,11 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - `metrics` is now refused as an `admin_tokens` name while `metrics_token` is set, as `admin` already was with `admin_token`, so the gauge's operator label stays unique.
   - Tests: 11 more cases in `tests/test_token_expiry.py` (26). 11 mutations; after one test fix (nothing covered an empty value, which `${VAR}` of an unset variable gives) each fails a test.
   - No new dependencies.
+- Budget periods from the Redis clock (2026-12-15).
+  - Agent day and team month keys were named from each replica's clock, so with skew a call near midnight UTC was charged to a different day depending on the replica. The key names go into KEYS, so they're still built in Python, but from the Redis clock: `RedisClock` (`app/clock.py`) measures the offset from Redis `TIME` (the reply taken as the middle of the round trip) at startup and every 60 s, and `BudgetClient` names periods and their expiry from it. `/admin/budgets` uses the same clock. Replicas agree to within milliseconds; building the names inside Lua would be exact but changes every script that carries level keys.
+  - `am_redis_clock_offset_seconds` exports the offset; an offset of 1 s or more is logged once when it appears. A failed measurement keeps the last offset (the local clock before the first).
+  - Tests: `tests/test_redis_clock.py` (7). 17 mutations; after one test fix (the end-to-end test skewed the replica side, where the real clock already agrees with Redis, so unwiring the clock passed; it now skews the Redis side) and removing one redundant condition, each fails a test.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
@@ -274,7 +279,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - Agent and team keys expire at period end + 2 days of grace.
   - A reservation's expiry is its `am:resv` score: Redis `TIME` + `reservation_ttl_seconds` (default 3600, must exceed `upstream_timeout_seconds`). The hash has no TTL of its own, so it can't vanish before the sweep that releases it.
   - Settle re-applies a level key's expiry if the key lost it.
-- **Redis clock for reservation expiry:** reserve, extend and sweep read `TIME` inside the script, so replicas never disagree about when a reservation expired. Day and month key names still come from the replica's clock: replicas must be NTP-synced (README).
+- **Redis clock for reservation expiry:** reserve, extend and sweep read `TIME` inside the script, so replicas never disagree about when a reservation expired. Day and month key names follow the Redis clock too, through a measured offset (2026-12-15, `app/clock.py`).
 - **Sweeper:** every replica runs it from the lifespan, once at startup, then every `sweep_interval_seconds` (default 30). One `sweep.lua` call takes up to 100 expired ids. A tick keeps calling it while batches come back full, up to 50 batches. It logs the count at INFO when it released anything (DEBUG otherwise), and a Redis error is logged and retried on the next tick.
   - Sweep skips level keys that no longer exist, so it never re-creates an expired period key without a TTL.
   - Sweep reads the reservation and level keys from the index rather than from `KEYS`. That's fine on the single Redis node we support, not on Cluster.
