@@ -213,7 +213,8 @@ select {
           <tbody id="runs-body"></tbody>
         </table>
       </div>
-      <p class="hint">The 50 runs with the latest calls, refused calls included. Runs drop off when their data expires.</p>
+      <div class="more"><button type="button" id="runs-more" hidden>Load more</button></div>
+      <p class="hint">Runs by their latest call, refused calls included, 50 at a time. Runs drop off when their data expires.</p>
     </section>
 
     <section class="card" aria-labelledby="agents-title">
@@ -374,9 +375,10 @@ function auditSummary(shown, total, filtered, more) {
     empty: more ? "None found in the latest entries. Load older to look further back." : "No matching admin actions.",
   };
 }
-// How many audit entries a refresh reads: as many as are shown, so the pages loaded with
-// "Load older" stay; at least one page, at most what the API returns at once.
-function auditRefreshCount(shown, page, max) {
+// How many rows a refresh reads (audit trail, recent runs): as many as are shown, so the
+// pages loaded with "Load older" / "Load more" stay; at least one page, at most what the
+// API returns at once.
+function refreshCount(shown, page, max) {
   return Math.min(Math.max(shown, page), max);
 }
 // --- end pure helpers ---
@@ -540,14 +542,18 @@ function budgetRow(name, b) {
 
 // --- recent runs ---
 const RUNS_PAGE = 50;
-async function loadRuns() {
+const RUNS_MAX = 200;  // GET /admin/runs's largest count
+let runsNext = null;   // where "Load more" goes on: the server's next, or null
+async function loadRuns(more) {
   const agent = $("runs-agent").value;
-  let path = "/admin/runs?count=" + RUNS_PAGE;
+  const body = $("runs-body");
+  const n = more ? RUNS_PAGE : refreshCount(body.children.length, RUNS_PAGE, RUNS_MAX);
+  let path = "/admin/runs?count=" + n;
   if (agent) path += "&agent=" + encodeURIComponent(agent);
+  if (more && runsNext) path += "&before=" + encodeURIComponent(runsNext);
   const r = await api(path);
   if (!r.ok) { toast("Runs unavailable: HTTP " + r.status); return; }
-  const body = $("runs-body");
-  body.replaceChildren();
+  if (!more) body.replaceChildren();
   const now = Date.now();
   for (const run of r.body.runs) {
     const row = document.createElement("tr");
@@ -575,8 +581,10 @@ async function loadRuns() {
     row.appendChild(when);
     body.appendChild(row);
   }
-  $("runs").hidden = r.body.runs.length === 0;
-  $("runs-empty").hidden = r.body.runs.length !== 0;
+  runsNext = r.body.next;
+  $("runs-more").hidden = runsNext === null;
+  $("runs").hidden = body.children.length === 0;
+  $("runs-empty").hidden = body.children.length !== 0;
   $("runs-empty").textContent = agent ? "No recent runs for agent " + agent + "." : "No runs yet.";
 }
 
@@ -697,7 +705,7 @@ async function resetAgent(agent, button) {
 // --- audit trail ---
 async function loadAudit(older) {
   const body = $("audit-body");
-  const n = older ? AUDIT_PAGE : auditRefreshCount(body.children.length, AUDIT_PAGE, AUDIT_MAX);
+  const n = older ? AUDIT_PAGE : refreshCount(body.children.length, AUDIT_PAGE, AUDIT_MAX);
   let path = "/admin/audit?count=" + n;
   if (older && oldest) path += "&before=" + encodeURIComponent(oldest);
   if (auditOperator) path += "&operator=" + encodeURIComponent(auditOperator);
@@ -776,6 +784,7 @@ $("agent-form").addEventListener("submit", async (event) => {
   load();
 });
 $("runs-agent").addEventListener("change", () => {
+  $("runs-body").replaceChildren();  // another agent starts from the newest page
   loadRuns().catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });
 });
 function applyAuditFilter(operator, action) {
@@ -797,6 +806,9 @@ $("audit-clear").addEventListener("click", () => {
   $("audit-operator").value = "";
   $("audit-action").value = "";
   applyAuditFilter("", "");
+});
+$("runs-more").addEventListener("click", () => {
+  loadRuns(true).catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });
 });
 $("older").addEventListener("click", () => {
   loadAudit(true).catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });

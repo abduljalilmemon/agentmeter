@@ -6,6 +6,7 @@ import pytest
 import redis
 from fastapi.testclient import TestClient
 
+from app.breaker import steps_key
 from app.main import create_app
 from app.report import RECENT_RUNS_KEY, recent_runs_key
 from mock_upstream.main import app as mock_app
@@ -122,6 +123,64 @@ def test_an_open_agent_breaker_shows_on_its_runs() -> None:
     assert only_bot == {"looper": stopped["looper"], "fine": stopped["fine"]}
     assert not any(b["agent_open"] for b in reset.values())
     assert reset["looper"]["state"] == "open"  # an agent reset leaves the run's own
+
+
+def index(r: redis.Redis, runs: dict[str, int], agent: str | None = None) -> None:
+    """Runs straight into the index (run id -> last call ms), each with a step count so
+    it isn't skipped as expired."""
+    r.zadd(recent_runs_key(agent), runs)
+    for run in runs:
+        r.set(steps_key(run), 1)
+
+
+def pages(c: TestClient, **params: object) -> list[tuple[list[str], str | None]]:
+    """Every page, following next: (run ids, next) each."""
+    out: list[tuple[list[str], str | None]] = []
+    before = None
+    while True:
+        query = {**params, **({"before": before} if before else {})}
+        resp = c.get("/admin/runs", params=query, headers=ADMIN)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        out.append(([r["run_id"] for r in body["runs"]], body["next"]))
+        if body["next"] is None:
+            return out
+        before = body["next"]
+
+
+def test_paging_through_the_runs(redis_db: redis.Redis) -> None:
+    index(redis_db, {f"r{i}": 1_000 + i for i in range(5)})
+    with client() as c:
+        by_two = pages(c, count=2)
+        exact = pages(c, count=5)
+        more = pages(c, count=4)
+    assert by_two == [(["r4", "r3"], "1003:r3"), (["r2", "r1"], "1001:r1"), (["r0"], None)]
+    assert exact == [(["r4", "r3", "r2", "r1", "r0"], None)]  # no empty last page
+    assert more == [(["r4", "r3", "r2", "r1"], "1001:r1"), (["r0"], None)]
+
+
+def test_runs_in_the_same_millisecond_are_each_listed_once(redis_db: redis.Redis) -> None:
+    index(redis_db, {"a": 7, "b": 7, "c": 7, "d": 7, "early": 5, "late": 9})
+    with client() as c:
+        one_by_one = pages(c, count=1)
+        by_two = pages(c, count=2)
+    assert [run for ids, _ in one_by_one for run in ids] == ["late", "d", "c", "b", "a", "early"]
+    assert by_two == [(["late", "d"], "7:d"), (["c", "b"], "7:b"), (["a", "early"], None)]
+
+
+def test_paging_one_agents_runs(redis_db: redis.Redis) -> None:
+    index(redis_db, {"x1": 1, "x2": 2, "x3": 3}, agent="bot")
+    index(redis_db, {"y1": 4})
+    with client() as c:
+        bot = pages(c, count=2, agent="bot")
+    assert bot == [(["x3", "x2"], "2:x2"), (["x1"], None)]
+
+
+@pytest.mark.parametrize("before", ["abc", "12", ":r1", "12:", "12:bad run", "1" * 17 + ":r"])
+def test_a_bad_cursor_is_rejected(before: str) -> None:
+    with client() as c:
+        resp = c.get("/admin/runs", params={"before": before}, headers=ADMIN)
+    assert resp.status_code == 400
 
 
 def test_access_and_validation() -> None:

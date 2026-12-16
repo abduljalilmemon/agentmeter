@@ -238,6 +238,11 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - The console's Audit trail card has an operator box, an action menu and Clear; "Load older" follows `next`, and the count reads "N matching" while filtered.
   - Tests: 3 more in `tests/test_audit_trail.py` (filters, the scan limit, the last page) plus bad `operator` and `action` values, and the card's summary helper in `tests/test_admin_console.py`. 10 mutations; 9 fail a test. The survivor (ending on an empty batch rather than a short one) is equivalent apart from one extra read at the start of the trail. The card was driven in headless Chrome with 150 entries: filter, change action, no match, bad name, clear, Load older all behave.
   - No new dependencies.
+- Older recent runs (2026-12-16).
+  - `GET /admin/runs?before=` pages back through the index; the response gained `next`, a cursor `{last call ms}:{run id}` of the page's last run (null when no older runs: one extra row is read to know). Runs are scored by their last call, so page numbers would shift as runs make calls; the cursor doesn't. Runs in the same millisecond are ordered by id, so the next page reads that millisecond again (`ZRANGE ... BYSCORE REV LIMIT`, with room for its ties) and skips the ids already shown.
+  - The console's Recent runs card has "Load more"; a refresh (and auto-refresh) re-reads as many runs as are shown, up to 200, and switching agent starts from the newest page.
+  - Tests: 4 more in `tests/test_recent_runs.py` (paging with no empty last page, ties in one millisecond, one agent's runs) plus bad cursors. 9 mutations, all caught. The card was driven in headless Chrome with 130 runs: 50, Load more 100, refresh keeps 100, Load more 130 and the button goes, switching agent shows its 30.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

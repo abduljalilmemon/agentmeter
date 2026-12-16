@@ -209,20 +209,26 @@ def create_app(
 
     @app.get("/admin/runs")
     async def list_runs(
-        request: Request, count: int = 50, agent: str | None = None
+        request: Request, count: int = 50, agent: str | None = None, before: str | None = None
     ) -> JSONResponse:
         """The runs with the most recent calls, newest first: ``count`` (1 to 200), all
-        runs or one ``agent``'s. Each with its agent, team, calls, money and breaker."""
+        runs or one ``agent``'s. Each with its agent, team, calls, money and breaker.
+        ``next`` is the ``before`` of the next page (null: no older runs)."""
         if (denied := await _admin_denied(request, agent, "agent")) is not None:
             return denied
         if not 1 <= count <= RUNS_PAGE_MAX:
             return JSONResponse({"detail": f"count must be 1 to {RUNS_PAGE_MAX}"}, status_code=400)
+        if before is not None and not _RUNS_CURSOR.fullmatch(before):
+            return JSONResponse(
+                {"detail": "before must be a page's next, like 1765000000000:ticket-4711"},
+                status_code=400,
+            )
         try:
-            runs = await recent_runs(request.app.state.redis, count, agent)
+            runs, older = await recent_runs(request.app.state.redis, count, agent, before)
         except (redis.RedisError, OSError):
             log.exception("run list failed")
             return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
-        return JSONResponse({"runs": runs})
+        return JSONResponse({"runs": runs, "next": older})
 
     @app.get("/admin/budgets")
     async def list_budgets(request: Request) -> JSONResponse:
@@ -408,6 +414,7 @@ AUDIT_PAGE_MAX = 1000
 RUNS_PAGE_MAX = 200
 EXPIRY_WARNING = timedelta(days=7)  # at startup, warn about tokens expiring this soon
 _STREAM_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
+_RUNS_CURSOR = re.compile(r"^\d{1,16}:[A-Za-z0-9._:-]{1,128}$")  # report.runs_cursor
 
 
 def _text(value: object) -> str:

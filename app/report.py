@@ -110,14 +110,54 @@ async def run_report(client: redis.Redis, run_id: str) -> dict[str, Any] | None:
     }
 
 
+def runs_cursor(last_call_ms: int, run_id: str) -> str:
+    """Where a page of recent runs ended: its last run's last call and id."""
+    return f"{last_call_ms}:{run_id}"
+
+
+async def _runs_page(
+    client: redis.Redis, key: str, count: int, before: str | None
+) -> tuple[list[tuple[Any, float]], str | None]:
+    """``count`` index entries after the cursor ``before`` (newest first), and the
+    cursor of the next page (None: this was the last). Runs that share a millisecond
+    are ordered by id, newest-first order taking the larger id first, so the ones the
+    cursor's page already had are skipped by id."""
+    # One more than asked for: whether there is a next page at all.
+    if before is None:
+        rows = await client.zrevrange(key, 0, count, withscores=True)
+    else:
+        ms, _, after = before.partition(":")
+        ties = await client.zcount(key, ms, ms)  # at most this many to skip
+        rows = await client.zrange(
+            key,
+            ms,
+            "-inf",
+            desc=True,
+            byscore=True,
+            offset=0,
+            num=count + 1 + ties,
+            withscores=True,
+        )
+        rows = [(r, s) for r, s in rows if int(s) != int(ms) or _s(r) < after]
+    if len(rows) <= count:
+        return rows, None
+    rows = rows[:count]
+    last, score = rows[-1]
+    return rows, runs_cursor(int(score), _s(last))
+
+
 async def recent_runs(
-    client: redis.Redis, count: int, agent: str | None = None
-) -> list[dict[str, Any]]:
+    client: redis.Redis, count: int, agent: str | None = None, before: str | None = None
+) -> tuple[list[dict[str, Any]], str | None]:
     """The newest ``count`` runs (or ``agent``'s), most recent call first: when, the
     agent and team, calls settled, steps, the run's money and its breaker. The breaker's
     ``agent_open`` says the run's agent breaker is open: every call of the run is refused
-    then, whatever the run's own state. Runs whose data has expired are left out."""
-    rows = await client.zrevrange(recent_runs_key(agent), 0, count - 1, withscores=True)
+    then, whatever the run's own state. Runs whose data has expired are left out.
+
+    ``before`` (a previous page's cursor) gives the runs after that page; the cursor of
+    the next page is returned with them (None: no older runs). A run that makes a call
+    meanwhile moves to the top, so it isn't on the later pages."""
+    rows, older = await _runs_page(client, recent_runs_key(agent), count, before)
     async with client.pipeline(transaction=False) as pipe:
         for run_id, _ in rows:
             run_id = _s(run_id)
@@ -161,4 +201,4 @@ async def recent_runs(
                 },
             }
         )
-    return runs
+    return runs, older
