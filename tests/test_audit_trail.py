@@ -189,7 +189,99 @@ def test_reading_the_trail_newest_first_with_paging(redis_db: redis.Redis) -> No
         assert len(admin_actions(redis_db)) == 5  # reading wrote nothing
 
 
-@pytest.mark.parametrize("query", ["count=0", "count=1001", "before=abc", "before=1-2-3"])
+def seed(r: redis.Redis, entries: list[tuple[str, str]]) -> None:
+    """(operator, action) entries, oldest first, with ids 1-0, 2-0, ...; an action ending
+    in "!" is written as refused (admin_denied)."""
+    for n, (operator, action) in enumerate(entries, 1):
+        kind = "admin_denied" if action.endswith("!") else "admin_action"
+        r.xadd(
+            AUDIT_KEY,
+            {"type": kind, "action": action.rstrip("!"), "operator": operator, "run": f"r{n}"},
+            id=f"{n}-0",
+        )
+
+
+def audit(c: TestClient, **query: object) -> dict:
+    resp = c.get("/admin/audit", params=query, headers=bearer("new"))
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def runs_of(page: dict) -> list[str]:
+    return [e["run"] for e in page["entries"]]
+
+
+def test_filtering_by_operator_and_action(redis_db: redis.Redis) -> None:
+    seed(
+        redis_db,
+        [
+            ("alice", "run_reset"),
+            ("bob", "agent_reset"),
+            ("alice", "agent_reset!"),
+            ("bob", "run_reset"),
+            ("alice", "agent_reset"),
+            ("deploy-bot", "alerts_replayed"),
+        ],
+    )
+    with client() as c:
+        alice = audit(c, operator="alice")
+        resets = audit(c, action="agent_reset")
+        both = audit(c, operator="alice", action="agent_reset", count=1)
+        rest = audit(c, operator="alice", action="agent_reset", before=both["next"])
+        nobody = audit(c, operator="carol")
+        everything = audit(c, count=4)
+    assert runs_of(alice) == ["r5", "r3", "r1"] and alice["next"] is None
+    assert runs_of(resets) == ["r5", "r3", "r2"]  # the refused attempt included
+    assert alice["total"] == resets["total"] == 6  # the whole trail, not the matches
+    assert runs_of(both) == ["r5"] and both["next"] == "5-0"
+    assert runs_of(rest) == ["r3"] and rest["next"] is None
+    assert nobody == {"entries": [], "total": 6, "next": None}
+    assert runs_of(everything) == ["r6", "r5", "r4", "r3"] and everything["next"] == "3-0"
+
+
+def test_a_filtered_read_stops_after_the_scan_limit(
+    redis_db: redis.Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.events.AUDIT_SCAN_BATCH", 2)
+    monkeypatch.setattr("app.events.AUDIT_SCAN_MAX", 5)
+    seed(
+        redis_db, [("alice", "run_reset")] + [("bob", "run_reset")] * 10 + [("alice", "run_reset")]
+    )
+    with client() as c:
+        first = audit(c, operator="alice")
+        pages = [first]
+        while pages[-1]["next"] is not None:
+            pages.append(audit(c, operator="alice", before=pages[-1]["next"]))
+    # 12 entries, 5 looked at per request: r12 found, then nothing in r7..r3, then r1.
+    assert [(runs_of(p), p["next"]) for p in pages] == [
+        (["r12"], "8-0"),
+        ([], "3-0"),
+        (["r1"], None),
+    ]
+
+
+def test_the_last_page_has_no_next(redis_db: redis.Redis) -> None:
+    seed(redis_db, [("alice", "run_reset"), ("bob", "run_reset"), ("alice", "run_reset")])
+    with client() as c:
+        exact = audit(c, operator="alice", count=2)  # the 2nd match is the oldest entry
+        whole = audit(c, count=5)
+    assert runs_of(exact) == ["r3", "r1"] and exact["next"] is None
+    assert runs_of(whole) == ["r3", "r2", "r1"] and whole["next"] is None
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "count=0",
+        "count=1001",
+        "before=abc",
+        "before=1-2-3",
+        "operator=a%20b",
+        "operator=",
+        "action=delete",
+        "action=admin_action",
+    ],
+)
 def test_reading_the_trail_rejects_bad_queries(query: str) -> None:
     with client() as c:
         assert c.get(f"/admin/audit?{query}", headers=bearer("new")).status_code == 400

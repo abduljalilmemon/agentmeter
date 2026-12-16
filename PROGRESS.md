@@ -233,6 +233,11 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - Auto-refresh (every 10 s, every card) has been there since the console shipped, but a refresh re-read only the first audit page, so entries loaded with "Load older" vanished within 10 s. A refresh now reads as many entries as are shown (at least 50, at most 1,000). The reference said every 5 s; it's 10.
   - Tests: the count helper in `tests/test_admin_console.py`. The table code was checked in headless Chrome against 120 audit entries: after Load older and a refresh, 100 rows stay (the previous version went back to 50).
   - No new dependencies.
+- Audit trail filter (2026-12-16).
+  - `GET /admin/audit?operator=&action=` keeps one operator's and/or one action's entries (`admin_denied` attempts included). Streams can't be filtered in Redis, so `read_audit` (`app/events.py`) pages back through `am:audit` 500 at a time and stops after 10,000 entries per request. The response gained `next`, the `before` of the next page (null at the start of the trail), so a filtered page that stopped early carries on where it stopped; `total` stays the whole trail.
+  - The console's Audit trail card has an operator box, an action menu and Clear; "Load older" follows `next`, and the count reads "N matching" while filtered.
+  - Tests: 3 more in `tests/test_audit_trail.py` (filters, the scan limit, the last page) plus bad `operator` and `action` values, and the card's summary helper in `tests/test_admin_console.py`. 10 mutations; 9 fail a test. The survivor (ending on an empty batch rather than a short one) is equivalent apart from one extra read at the start of the trail. The card was driven in headless Chrome with 150 entries: filter, change action, no match, bad name, clear, Load older all behave.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

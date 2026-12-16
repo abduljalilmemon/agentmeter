@@ -53,6 +53,11 @@ BREAKER_OPEN = "breaker_open"
 ADMIN_ACTION = "admin_action"  # in am:audit: run_reset, agent_reset, alerts_replayed
 ADMIN_DENIED = "admin_denied"  # in am:audit: a read-only operator asked for an action
 ALERT_TYPES = frozenset({THRESHOLD_CROSSED, THRESHOLD_COMMITTED, BREAKER_OPEN})
+AUDIT_ACTIONS = frozenset({"run_reset", "agent_reset", "alerts_replayed"})
+# A filtered audit read pages back through am:audit this many entries at a time, and
+# stops after this many (then ``next`` says where to go on), so one request stays cheap.
+AUDIT_SCAN_BATCH = 500
+AUDIT_SCAN_MAX = 10_000
 
 BPS = 10_000
 _BUDGET_PREFIX = "am:b:"
@@ -64,6 +69,46 @@ async def add_audit(client: redis.Redis, maxlen: int, event: Mapping[str, Any]) 
         await client.xadd(AUDIT_KEY, dict(event), maxlen=maxlen, approximate=True)
     else:
         await client.xadd(AUDIT_KEY, dict(event))
+
+
+async def read_audit(
+    client: redis.Redis,
+    count: int,
+    before: str | None = None,
+    operator: str | None = None,
+    action: str | None = None,
+) -> tuple[list[dict[str, str]], str | None]:
+    """Up to ``count`` audit entries older than the id ``before``, newest first, of one
+    ``operator`` and/or ``action`` if given (refused attempts included). Also the id to
+    pass as ``before`` for the next page, or None when nothing older is left.
+
+    A stream can't be filtered in Redis, so a filtered read pages back through it and
+    stops after AUDIT_SCAN_MAX entries; ``next`` is then the last entry looked at, so the
+    next page goes on from there, even when this one found fewer than ``count``."""
+    filtered = operator is not None or action is not None
+    newest = f"({before}" if before else "+"
+    entries: list[dict[str, str]] = []
+    last: str | None = None
+    scanned = 0
+    while len(entries) < count and scanned < AUDIT_SCAN_MAX:
+        batch = min(AUDIT_SCAN_BATCH, AUDIT_SCAN_MAX - scanned) if filtered else count
+        rows = await client.xrevrange(AUDIT_KEY, max=newest, min="-", count=batch)
+        for i, (entry_id, raw) in enumerate(rows):
+            fields = decode(raw)
+            last = _str(entry_id)
+            scanned += 1
+            if (operator is None or fields.get("operator") == operator) and (
+                action is None or fields.get("action") == action
+            ):
+                entries.append({"id": last, **fields})
+                if len(entries) == count:
+                    if i == len(rows) - 1 and len(rows) < batch:
+                        return entries, None  # the page ended with the stream
+                    return entries, last
+        if len(rows) < batch:
+            return entries, None  # the start of the stream
+        newest = f"({last}"
+    return entries, last
 
 
 def threshold_flag_key(level_key: str, bp: int) -> str:
@@ -90,11 +135,12 @@ def format_bp(bp: int) -> str:
     return f"{whole}%" if frac == 0 else f"{whole}.{f'{frac:02d}'.rstrip('0')}%"
 
 
-def decode(fields: Mapping[Any, Any]) -> dict[str, str]:
-    def s(v: Any) -> str:
-        return v.decode() if isinstance(v, bytes) else str(v)
+def _str(v: Any) -> str:
+    return v.decode() if isinstance(v, bytes) else str(v)
 
-    return {s(k): s(v) for k, v in fields.items()}
+
+def decode(fields: Mapping[Any, Any]) -> dict[str, str]:
+    return {_str(k): _str(v) for k, v in fields.items()}
 
 
 def _int(fields: Mapping[str, str], name: str) -> int:

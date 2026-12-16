@@ -231,6 +231,19 @@ CASES = {
     "runBreaker({state: 'half_open', reason: 'loop'})": ["half", "half-open"],
     "runBreaker(null)": ["closed", "closed"],
     "auditRefreshCount(0, 50, 1000)": 50,
+    "auditSummary(50, 1200, false, true)": {
+        "count": "50 of 1,200",
+        "empty": "No admin actions yet.",
+    },
+    "auditSummary(0, 0, false, false)": {"count": "", "empty": "No admin actions yet."},
+    "auditSummary(3, 1200, true, false)": {
+        "count": "3 matching",
+        "empty": "No matching admin actions.",
+    },
+    "auditSummary(0, 1200, true, true)": {
+        "count": "0 matching",
+        "empty": "None found in the latest entries. Load older to look further back.",
+    },
     "auditRefreshCount(150, 50, 1000)": 150,
     "auditRefreshCount(1200, 50, 1000)": 1000,
     "runBreaker({state: 'closed', reason: null, agent_open: true})": ["open", "agent stopped"],

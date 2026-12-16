@@ -248,7 +248,7 @@ Open `http://localhost:8080/admin/console` for the admin side as a page:
 - **Budgets:** each agent in `budgets.agents` with its spend today against its daily limit, and each team in `budgets.teams` with its spend this month against its monthly limit, as bars (amber from 90%, red at the limit; money held by calls in flight striped). Days and months are UTC, as the budgets count them.
 - **Recent runs:** the 50 runs with the latest calls, all or one agent's (the filter lists the agents above): each links to its report and shows its agent, spend against its limit, calls, breaker (with why it opened, or "agent stopped" while its agent's breaker is open) and when it last made a call. Runs refused on every call are listed too.
 - **Agents:** every agent in the config (`budgets.agents` and `loop.agents`) with its breaker: `open` (how many runs stopped it, when it opened, when it closes by itself, and a Reset button), `closed` (with how many stopped runs open it), or `off` (the agent breaker is off for that agent). An agent that's only named in `X-AM-Agent` headers can be looked up by name; looked-up agents stay listed in that tab.
-- **Audit trail:** `GET /admin/audit`, newest first, 50 at a time with "Load older": when, which operator (and whether with their old token), what was done or refused, to which run (linked to its report) or agent, and what it looked like before.
+- **Audit trail:** `GET /admin/audit`, newest first, 50 at a time with "Load older", filtered by operator and action if you like: when, which operator (and whether with their old token), what was done or refused, to which run (linked to its report) or agent, and what it looked like before.
 - **Open a run:** goes to `/runs/<run id>/view`.
 - **Who you are:** the header shows the operator the token belongs to. A read-only token (`scope: read`) gets no Reset buttons, and a token that expires within 7 days shows a warning. An expired token is sent back to sign-in with "has expired".
 - Signs in, refreshes (every 10 s) and is locked down like the run report page; both pages share the token in the tab, so following a link from one to the other doesn't ask again. 404 when no admin token is configured. One static file: [app/static/admin_console.html](../app/static/admin_console.html).
@@ -270,10 +270,10 @@ The endpoint is enabled only when `admin_token` is set (for example with `AGENTM
 curl "localhost:8080/admin/audit?count=50" -H "Authorization: Bearer $AGENTMETER_ADMIN_TOKEN"
 # {"entries": [{"id": "1765700000000-0", "type": "admin_action", "action": "run_reset", "run": "ticket-4711",
 #   "breaker_was": "loop", "steps_was": "4", "via": "http", "operator": "alice", "token": "current", "client": "10.0.0.7"}, ...],
-#  "total": 132}
+#  "total": 132, "next": "1765699000000-0"}
 ```
 
-`count` is 1 to 1000 (default 100). For the next page, pass the last entry's id as `before`.
+`count` is 1 to 1000 (default 100). For the next page, pass `next` as `before`; `next` is `null` when there's nothing older. `operator=alice` and `action=run_reset` (or `agent_reset`, `alerts_replayed`) keep only matching entries, refused attempts included; `total` is still the size of the whole trail. A stream can't be filtered inside Redis, so a filtered read looks through at most 10,000 entries per request: it can return fewer than `count` with a `next` to carry on from.
 
 **Operators.** Give each person or system its own token with `admin_tokens`, so the trail says who acted:
 

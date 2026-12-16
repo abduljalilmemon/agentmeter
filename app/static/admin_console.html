@@ -109,6 +109,8 @@ td.act { text-align: right; white-space: nowrap; }
 .empty { color: var(--muted); margin: 0; }
 .more { margin-top: 12px; text-align: center; }
 #agent-form { margin-top: 14px; }
+#audit-filter { margin-bottom: 12px; }
+#audit-filter select { flex: 0 1 auto; }
 .scroll { overflow-x: auto; }
 a { color: var(--accent); }
 
@@ -230,6 +232,18 @@ select {
 
     <section class="card" aria-labelledby="audit-title">
       <h2 id="audit-title">Audit trail <span class="count num" id="audit-count"></span></h2>
+      <form id="audit-filter" class="row" autocomplete="off">
+        <input id="audit-operator" type="text" placeholder="Operator, e.g. alice" spellcheck="false" aria-label="Only the actions of operator">
+        <select id="audit-action" aria-label="Only the action">
+          <option value="">All actions</option>
+          <option value="run_reset">Run resets</option>
+          <option value="agent_reset">Agent resets</option>
+          <option value="alerts_replayed">Alert replays</option>
+        </select>
+        <button type="submit">Filter</button>
+        <button type="button" class="link" id="audit-clear" hidden>Clear</button>
+      </form>
+      <p class="error" id="audit-error" role="alert" hidden></p>
       <p class="empty" id="audit-empty" hidden>No admin actions yet.</p>
       <div class="scroll">
         <table id="audit" hidden>
@@ -349,6 +363,17 @@ function auditWho(e) {
   const who = e.operator || "unknown";
   return e.token === "previous" ? who + " (old token)" : who;
 }
+// The audit card's count and empty text: the whole trail's size unfiltered; with a filter
+// only what matched, and whether older entries are still to be looked through.
+function auditSummary(shown, total, filtered, more) {
+  if (!filtered) {
+    return { count: total ? formatInt(shown) + " of " + formatInt(total) : "", empty: "No admin actions yet." };
+  }
+  return {
+    count: formatInt(shown) + " matching",
+    empty: more ? "None found in the latest entries. Load older to look further back." : "No matching admin actions.",
+  };
+}
 // How many audit entries a refresh reads: as many as are shown, so the pages loaded with
 // "Load older" stay; at least one page, at most what the API returns at once.
 function auditRefreshCount(shown, page, max) {
@@ -365,7 +390,9 @@ const AUDIT_MAX = 1000;  // GET /admin/audit's largest count
 const $ = (id) => document.getElementById(id);
 let timer = null;
 let me = null;          // GET /admin/whoami
-let oldest = null;      // id of the oldest audit entry shown, for "Load older"
+let oldest = null;      // where "Load older" goes on: the server's next, or null
+let auditOperator = ""; // the audit filter applied
+let auditAction = "";
 let lookups = JSON.parse(sessionStorage.getItem(LOOKUPS_KEY) || "[]").filter(isValidId);
 
 function show(section) {
@@ -673,17 +700,22 @@ async function loadAudit(older) {
   const n = older ? AUDIT_PAGE : auditRefreshCount(body.children.length, AUDIT_PAGE, AUDIT_MAX);
   let path = "/admin/audit?count=" + n;
   if (older && oldest) path += "&before=" + encodeURIComponent(oldest);
+  if (auditOperator) path += "&operator=" + encodeURIComponent(auditOperator);
+  if (auditAction) path += "&action=" + encodeURIComponent(auditAction);
   const r = await api(path);
   if (!r.ok) { toast("Audit trail unavailable: HTTP " + r.status); return; }
   if (!older) body.replaceChildren();
   for (const e of r.body.entries) body.appendChild(auditRow(e));
-  if (r.body.entries.length) oldest = r.body.entries[r.body.entries.length - 1].id;
-  else if (!older) oldest = null;
+  oldest = r.body.next;
   const shown = body.children.length;
+  const filtered = !!(auditOperator || auditAction);
+  const summary = auditSummary(shown, r.body.total, filtered, oldest !== null);
   $("audit").hidden = shown === 0;
   $("audit-empty").hidden = shown !== 0;
-  $("audit-count").textContent = r.body.total ? formatInt(shown) + " of " + formatInt(r.body.total) : "";
-  $("older").hidden = r.body.entries.length < n || shown >= r.body.total;
+  $("audit-empty").textContent = summary.empty;
+  $("audit-count").textContent = summary.count;
+  $("audit-clear").hidden = !filtered;
+  $("older").hidden = oldest === null || (!filtered && shown >= r.body.total);
 }
 
 function auditRow(e) {
@@ -745,6 +777,26 @@ $("agent-form").addEventListener("submit", async (event) => {
 });
 $("runs-agent").addEventListener("change", () => {
   loadRuns().catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });
+});
+function applyAuditFilter(operator, action) {
+  if (operator && !isValidId(operator)) { fieldError("audit-error", "An operator name is 1 to 128 letters, digits, '.', '_', ':' or '-'."); return; }
+  fieldError("audit-error");
+  auditOperator = operator;
+  auditAction = action;
+  $("audit-body").replaceChildren();  // a new filter starts from the newest page
+  loadAudit().catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });
+}
+$("audit-filter").addEventListener("submit", (event) => {
+  event.preventDefault();
+  applyAuditFilter($("audit-operator").value.trim(), $("audit-action").value);
+});
+$("audit-action").addEventListener("change", () => {
+  applyAuditFilter($("audit-operator").value.trim(), $("audit-action").value);
+});
+$("audit-clear").addEventListener("click", () => {
+  $("audit-operator").value = "";
+  $("audit-action").value = "";
+  applyAuditFilter("", "");
 });
 $("older").addEventListener("click", () => {
   loadAudit(true).catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });

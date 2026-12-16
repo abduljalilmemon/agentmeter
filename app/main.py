@@ -24,7 +24,13 @@ from app.chat import StreamHook, handle_chat, log_stream_result
 from app.clock import RedisClock
 from app.config import Credential, Settings, load_settings
 from app.estimate import encoding_for
-from app.events import ADMIN_DENIED, AUDIT_KEY, add_audit, decode
+from app.events import (
+    ADMIN_DENIED,
+    AUDIT_ACTIONS,
+    AUDIT_KEY,
+    add_audit,
+    read_audit,
+)
 from app.identity import RUN_ID_HEADER, IdentityError, is_valid_id, parse_identity
 from app.metrics import ProxyMetrics
 from app.pricing import PriceTable
@@ -335,10 +341,16 @@ def create_app(
 
     @app.get("/admin/audit")
     async def get_audit(
-        request: Request, count: int = 100, before: str | None = None
+        request: Request,
+        count: int = 100,
+        before: str | None = None,
+        operator: str | None = None,
+        action: str | None = None,
     ) -> JSONResponse:
         """The audit trail (am:audit), newest first: ``count`` entries (1 to 1000), older
-        than the entry id ``before`` when paging. Reading it is not itself audited."""
+        than the entry id ``before`` when paging, only one ``operator``'s and/or one
+        ``action`` if given. ``next`` is the ``before`` of the next page (null: no older
+        entries). Reading it is not itself audited."""
         if (denied := await _admin_denied(request, None)) is not None:
             return denied
         if not 1 <= count <= AUDIT_PAGE_MAX:
@@ -347,17 +359,19 @@ def create_app(
             return JSONResponse(
                 {"detail": "before must be a stream id like 1765000000000-0"}, status_code=400
             )
-        newest = f"({before}" if before else "+"
+        if operator is not None and not is_valid_id(operator):
+            return JSONResponse({"detail": "operator is not a valid name"}, status_code=400)
+        if action is not None and action not in AUDIT_ACTIONS:
+            actions = ", ".join(sorted(AUDIT_ACTIONS))
+            return JSONResponse({"detail": f"action must be one of {actions}"}, status_code=400)
+        client = request.app.state.redis
         try:
-            async with request.app.state.redis.pipeline(transaction=False) as pipe:
-                pipe.xrevrange(AUDIT_KEY, max=newest, min="-", count=count)
-                pipe.xlen(AUDIT_KEY)
-                rows, total = await pipe.execute()
+            entries, older = await read_audit(client, count, before, operator, action)
+            total = await client.xlen(AUDIT_KEY)
         except (redis.RedisError, OSError):
             log.exception("audit read failed")
             return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
-        entries = [{"id": _text(i), **decode(f)} for i, f in rows]
-        return JSONResponse({"entries": entries, "total": int(total)})
+        return JSONResponse({"entries": entries, "total": int(total), "next": older})
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
