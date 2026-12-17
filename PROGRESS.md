@@ -257,6 +257,10 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - Found from a local flake: `tests/test_concurrency.py` fires 200 calls through two replicas on one machine, and under load some Redis replies took over 1 s, so 34 of 100 calls got 503 (1 run in 6). The concurrency tests now use 10 s, since they're about money, not latency.
   - Tests: 5 more in `tests/test_health.py` (the client uses the setting, against a port that accepts but never answers; `/healthz` gives up on a hung ping after it; the default; bounds; the environment variable). 6 mutations; after adding the hung-ping test (the socket timeout had hidden `/healthz`'s own), all caught. The concurrency tests ran 10 times in a row without a failure.
   - No new dependencies.
+- Metrics token in docker compose (2026-12-17).
+  - Compose passes `AGENTMETER_METRICS_TOKEN` (empty by default, so `/metrics` stays open) to the proxy and the worker. `deploy/prometheus.yml` has commented `authorization: {credentials_file: /etc/prometheus/metrics_token}` lines in both jobs, and compose a commented volume mounting `deploy/metrics_token`, which `.gitignore` keeps out of git. Prometheus config can't read environment variables, so the token goes in a file; before this, setting the token broke the bundled Prometheus.
+  - Tests: `tests/test_deploy.py` (4: both services get the variable, no authorization by default, the uncommented lines give every job the mounted file, the file is ignored). Checked for real with a separate compose project with the token on: both Prometheus targets up, and a scrape without the token gets 401 from the proxy and the worker.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

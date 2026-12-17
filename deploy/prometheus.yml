@@ -6,9 +6,14 @@ global:
 scrape_configs:
   - job_name: agentmeter-proxy
     metrics_path: /metrics
+    # With AGENTMETER_METRICS_TOKEN set (see docker-compose.yml):
+    # authorization:
+    #   credentials_file: /etc/prometheus/metrics_token
     static_configs:
       - targets: ["proxy:8080"]
   - job_name: agentmeter-worker
     metrics_path: /metrics
+    # authorization:
+    #   credentials_file: /etc/prometheus/metrics_token
     static_configs:
       - targets: ["worker:9101"]

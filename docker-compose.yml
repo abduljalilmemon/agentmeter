@@ -33,6 +33,8 @@ services:
       AGENTMETER_UPSTREAM: http://mock_upstream:8000/v1
       ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
       AGENTMETER_ADMIN_TOKEN: ${AGENTMETER_ADMIN_TOKEN:-}
+      # Empty: /metrics is open. Set it, and give Prometheus the token (below).
+      AGENTMETER_METRICS_TOKEN: ${AGENTMETER_METRICS_TOKEN:-}
       # Failed settles survive a restart of this container (one journal per replica).
       AGENTMETER_SETTLE_JOURNAL: /var/lib/agentmeter/settles.jsonl
     volumes:
@@ -54,6 +56,7 @@ services:
     environment:
       AGENTMETER_REDIS_URL: redis://redis:6379/0
       ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
+      AGENTMETER_METRICS_TOKEN: ${AGENTMETER_METRICS_TOKEN:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -64,6 +67,10 @@ services:
       - "9090:9090"
     volumes:
       - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # With AGENTMETER_METRICS_TOKEN set: put the same token in deploy/metrics_token
+      # (git ignores it), uncomment this line and the authorization lines in
+      # deploy/prometheus.yml.
+      # - ./deploy/metrics_token:/etc/prometheus/metrics_token:ro
     depends_on:
       - proxy
       - worker
