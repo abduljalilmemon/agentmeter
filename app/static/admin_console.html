@@ -231,6 +231,18 @@ select {
       <p class="error" id="agent-error" role="alert" hidden></p>
     </section>
 
+    <section class="card" id="dead-card" hidden aria-labelledby="dead-title">
+      <h2 id="dead-title">Dead-lettered alerts <span class="count num" id="dead-count"></span></h2>
+      <div class="scroll">
+        <table id="dead">
+          <thead><tr><th>Dead-lettered</th><th>Alert</th><th>Text</th><th class="hide-sm">Attempts</th></tr></thead>
+          <tbody id="dead-body"></tbody>
+        </table>
+      </div>
+      <div class="more"><button type="button" id="dead-more" hidden>Load more</button></div>
+      <p class="hint">These alerts failed every delivery attempt and were never posted. Once the webhook works, replay them with <code>python -m worker.alerts replay-dead</code>.</p>
+    </section>
+
     <section class="card" aria-labelledby="audit-title">
       <h2 id="audit-title">Audit trail <span class="count num" id="audit-count"></span></h2>
       <form id="audit-filter" class="row" autocomplete="off">
@@ -381,6 +393,16 @@ function auditSummary(shown, total, filtered, more) {
 function refreshCount(shown, page, max) {
   return Math.min(Math.max(shown, page), max);
 }
+// A dead-lettered alert's kind, and its text without the Slack emoji and product prefix.
+function alertKind(type) {
+  return {
+    threshold_crossed: "Budget threshold", threshold_committed: "Committed threshold",
+    breaker_open: "Breaker open",
+  }[type] || type || "—";
+}
+function alertPlain(text) {
+  return String(text || "").replace(/^:[a-z_]+: AgentMeter: /, "");
+}
 // --- end pure helpers ---
 
 const TOKEN_KEY = "agentmeter.adminToken";  // shared with the run report page
@@ -469,7 +491,7 @@ async function load() {
     me = who.body;
     renderWho();
     show("console");
-    await Promise.all([loadBudgets(), loadAgents(), loadRuns(), loadAudit()]);
+    await Promise.all([loadBudgets(), loadAgents(), loadRuns(), loadDead(), loadAudit()]);
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
   } catch (e) {
     if (e instanceof Unreachable) message("Can't reach the proxy", "The request failed before it got an answer. Is AgentMeter running?");
@@ -702,6 +724,38 @@ async function resetAgent(agent, button) {
   load();
 }
 
+// --- dead-lettered alerts (hidden while there are none) ---
+const DEAD_PAGE = 50;
+const DEAD_MAX = 1000;  // GET /admin/alerts/dead's largest count
+let deadNext = null;    // where "Load more" goes on: the server's next, or null
+async function loadDead(more) {
+  const body = $("dead-body");
+  const n = more ? DEAD_PAGE : refreshCount(body.children.length, DEAD_PAGE, DEAD_MAX);
+  let path = "/admin/alerts/dead?count=" + n;
+  if (more && deadNext) path += "&before=" + encodeURIComponent(deadNext);
+  const r = await api(path);
+  if (!r.ok) { toast("Dead-lettered alerts unavailable: HTTP " + r.status); return; }
+  if (!more) body.replaceChildren();
+  for (const e of r.body.entries) {
+    const row = document.createElement("tr");
+    const ms = streamIdMs(e.id);
+    const time = el("td", "num when", ms === null ? "—" : localTime(ms));
+    if (ms !== null) time.title = new Date(ms).toISOString() + " · " + e.id;
+    row.appendChild(time);
+    const kind = el("td");
+    kind.appendChild(el("span", "tag open", alertKind(e.type)));
+    row.appendChild(kind);
+    row.appendChild(el("td", "", alertPlain(e.text)));
+    row.appendChild(el("td", "num hide-sm", formatInt(Number(e.attempts || 0))));
+    body.appendChild(row);
+  }
+  deadNext = r.body.next;
+  const shown = body.children.length;
+  $("dead-card").hidden = r.body.total === 0;
+  $("dead-count").textContent = formatInt(shown) + " of " + formatInt(r.body.total);
+  $("dead-more").hidden = deadNext === null;
+}
+
 // --- audit trail ---
 async function loadAudit(older) {
   const body = $("audit-body");
@@ -809,6 +863,9 @@ $("audit-clear").addEventListener("click", () => {
 });
 $("runs-more").addEventListener("click", () => {
   loadRuns(true).catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });
+});
+$("dead-more").addEventListener("click", () => {
+  loadDead(true).catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });
 });
 $("older").addEventListener("click", () => {
   loadAudit(true).catch((e) => { if (e instanceof Unreachable) toast("The proxy can't be reached"); });

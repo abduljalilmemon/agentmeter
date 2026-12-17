@@ -111,6 +111,21 @@ async def read_audit(
     return entries, last
 
 
+async def read_dead_letters(
+    client: redis.Redis, count: int, before: str | None = None
+) -> tuple[list[dict[str, str]], str | None]:
+    """Up to ``count`` dead-lettered alerts older than the id ``before``, newest first,
+    each with its ``id``, stored fields and ``text`` (what a replay posts, without
+    ``(replayed)``). Also the id to pass as ``before`` for the next page, or None."""
+    newest = f"({before}" if before else "+"
+    rows = await client.xrevrange(DEAD_LETTER_KEY, max=newest, min="-", count=count + 1)
+    entries = []
+    for entry_id, raw in rows[:count]:
+        fields = decode(raw)
+        entries.append({"id": _str(entry_id), **fields, "text": dead_letter_text(fields)})
+    return entries, (entries[-1]["id"] if len(rows) > count else None)
+
+
 def threshold_flag_key(level_key: str, bp: int) -> str:
     return f"am:alert:{level_key.removeprefix(_BUDGET_PREFIX)}:{bp}"
 
@@ -173,6 +188,12 @@ def alert_text(fields: Mapping[str, str], entry_id: str | None = None) -> str:
     """
     text = _alert_text(fields)
     return f"{text} (event {entry_id})" if entry_id else text
+
+
+def dead_letter_text(fields: Mapping[str, str]) -> str:
+    """A dead letter's alert text, with the original am:events id (not the dead letter's)."""
+    alert = {k: v for k, v in fields.items() if k not in ("event_id", "attempts")}
+    return alert_text(alert, fields.get("event_id"))
 
 
 def _alert_text(fields: Mapping[str, str]) -> str:

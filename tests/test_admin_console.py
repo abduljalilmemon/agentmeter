@@ -256,6 +256,18 @@ CASES = {
         "half-open, agent stopped",
     ],
     "runBreaker({state: 'open', reason: 'loop', agent_open: false})": ["open", "open: loop"],
+    "alertKind('threshold_crossed')": "Budget threshold",
+    "alertKind('threshold_committed')": "Committed threshold",
+    "alertKind('breaker_open')": "Breaker open",
+    "alertKind('something_new')": "something_new",
+    "alertKind(undefined)": "—",
+    "alertPlain(':warning: AgentMeter: run budget `r1` crossed 50%')": (
+        "run budget `r1` crossed 50%"
+    ),
+    "alertPlain(':no_entry: AgentMeter: agent `bot` stopped')": "agent `bot` stopped",
+    "alertPlain('plain text')": "plain text",
+    "alertPlain('x :warning: AgentMeter: y')": "x :warning: AgentMeter: y",
+    "alertPlain(undefined)": "",
 }
 
 

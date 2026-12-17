@@ -54,6 +54,7 @@ from app.events import (
     STREAM_KEY,
     add_audit,
     alert_text,
+    dead_letter_text,
     decode,
 )
 from app.metrics import WorkerMetrics
@@ -215,12 +216,6 @@ async def dead_letters(
         else:
             missing.append(dead_id)
     return found, missing
-
-
-def dead_letter_text(fields: dict[str, str]) -> str:
-    """The alert's text, with the original am:events id (not the dead letter's)."""
-    alert = {k: v for k, v in fields.items() if k not in ("event_id", "attempts")}
-    return alert_text(alert, fields.get("event_id"))
 
 
 async def replay_dead(

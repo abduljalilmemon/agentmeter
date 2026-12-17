@@ -243,6 +243,11 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - The console's Recent runs card has "Load more"; a refresh (and auto-refresh) re-reads as many runs as are shown, up to 200, and switching agent starts from the newest page.
   - Tests: 4 more in `tests/test_recent_runs.py` (paging with no empty last page, ties in one millisecond, one agent's runs) plus bad cursors. 9 mutations, all caught. The card was driven in headless Chrome with 130 runs: 50, Load more 100, refresh keeps 100, Load more 130 and the button goes, switching agent shows its 30.
   - No new dependencies.
+- Dead-lettered alerts in the console (2026-12-17).
+  - `GET /admin/alerts/dead` (any admin token, read-only included) lists `am:alerts:dead` newest first, `count` 1 to 1000 (default 50), with `before`/`next` paging (one extra entry is read to know whether there is a next page). Each entry is the stored fields plus `text`, the alert as a replay would post it; `dead_letter_text` moved from the worker to `app/events.py` so the proxy and the worker share it.
+  - The console's Dead-lettered alerts card shows only while there are any: when, kind, text (without the Slack emoji and "AgentMeter:" prefix) and attempts, with "Load more" and the `replay-dead` command. Replaying stays in the worker: the proxy never posts to the webhook, and a replay from the console would need the proxy to.
+  - Tests: `tests/test_dead_letter_view.py` (16: order and text, paging, an exact last page, empty, no side effects, read-only token, auth, bad queries, 404 without tokens, 503) and the card's two helpers in `tests/test_admin_console.py`. 9 mutations, all caught. The card was driven in headless Chrome: hidden with none, 50 of 70, Load more 70, refresh keeps 70, hidden again once cleared.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

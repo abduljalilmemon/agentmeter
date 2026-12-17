@@ -153,7 +153,7 @@ All values are strings: money in integer micro-USD, thresholds in integer basis 
 - An entry is acknowledged (`XACK`) only after the webhook answers 2xx. A failed post stays pending and is retried once it has been idle for `alerts.retry_idle_seconds`, by this worker or any other (`XAUTOCLAIM`). Delivery is at least once.
 - Without a `webhook_url`, alerts are logged at WARNING and acknowledged.
 - An alert delivered more than `alerts.max_attempts` times (default 10) is logged at ERROR, copied to the `am:alerts:dead` stream (with `event_id` and `attempts`) and acknowledged, so a poison alert stops being retried.
-- Once the cause is fixed (a wrong webhook URL, a revoked Slack hook), replay them: `python -m worker.alerts list-dead` prints the oldest (`--limit`, default 100), and `python -m worker.alerts replay-dead` posts them to the webhook again, oldest first, or only those given with `--id <am:alerts:dead id>` (repeatable). The text ends with `(replayed)` and keeps the original `(event <id>)`. Each one is deleted from `am:alerts:dead` only after a 2xx; a failed one stays for the next replay, and the command exits 1. With compose: `docker compose run --rm worker python -m worker.alerts replay-dead`. Run one replay at a time, as two at once can post an alert twice.
+- Once the cause is fixed (a wrong webhook URL, a revoked Slack hook), replay them: `python -m worker.alerts list-dead` prints the oldest (`--limit`, default 100), and `python -m worker.alerts replay-dead` posts them to the webhook again, oldest first, or only those given with `--id <am:alerts:dead id>` (repeatable). The text ends with `(replayed)` and keeps the original `(event <id>)`. Each one is deleted from `am:alerts:dead` only after a 2xx; a failed one stays for the next replay, and the command exits 1. With compose: `docker compose run --rm worker python -m worker.alerts replay-dead`. Run one replay at a time, as two at once can post an alert twice. The admin console lists them too (read-only, `GET /admin/alerts/dead`, see [Admin](#admin)); replaying stays a worker command, because only the worker posts to the webhook.
 - Each post ends with `(event <stream id>)`, so a repeated delivery can be recognized as the same alert.
 - The group is created on first start from the beginning of the stream, so alerts written before the worker ever ran are still delivered.
 
@@ -248,6 +248,7 @@ Open `http://localhost:8080/admin/console` for the admin side as a page:
 - **Budgets:** each agent in `budgets.agents` with its spend today against its daily limit, and each team in `budgets.teams` with its spend this month against its monthly limit, as bars (amber from 90%, red at the limit; money held by calls in flight striped). Days and months are UTC, as the budgets count them.
 - **Recent runs:** runs by their latest call, 50 at a time with "Load more", all or one agent's (the filter lists the agents above): each links to its report and shows its agent, spend against its limit, calls, breaker (with why it opened, or "agent stopped" while its agent's breaker is open) and when it last made a call. Runs refused on every call are listed too.
 - **Agents:** every agent in the config (`budgets.agents` and `loop.agents`) with its breaker: `open` (how many runs stopped it, when it opened, when it closes by itself, and a Reset button), `closed` (with how many stopped runs open it), or `off` (the agent breaker is off for that agent). An agent that's only named in `X-AM-Agent` headers can be looked up by name; looked-up agents stay listed in that tab.
+- **Dead-lettered alerts:** shown only while `am:alerts:dead` has any, newest first, 50 at a time with "Load more": when each was dead-lettered, its kind, its text and how many deliveries failed, with the `replay-dead` command to run once the webhook works.
 - **Audit trail:** `GET /admin/audit`, newest first, 50 at a time with "Load older", filtered by operator and action if you like: when, which operator (and whether with their old token), what was done or refused, to which run (linked to its report) or agent, and what it looked like before.
 - **Open a run:** goes to `/runs/<run id>/view`.
 - **Who you are:** the header shows the operator the token belongs to. A read-only token (`scope: read`) gets no Reset buttons, and a token that expires within 7 days shows a warning. An expired token is sent back to sign-in with "has expired".
@@ -274,6 +275,15 @@ curl "localhost:8080/admin/audit?count=50" -H "Authorization: Bearer $AGENTMETER
 ```
 
 `count` is 1 to 1000 (default 100). For the next page, pass `next` as `before`; `next` is `null` when there's nothing older. `operator=alice` and `action=run_reset` (or `agent_reset`, `alerts_replayed`) keep only matching entries, refused attempts included; `total` is still the size of the whole trail. A stream can't be filtered inside Redis, so a filtered read looks through at most 10,000 entries per request: it can return fewer than `count` with a `next` to carry on from.
+
+**Dead-lettered alerts.** `GET /admin/alerts/dead` lists `am:alerts:dead` newest first, for any admin token (read-only included). Each entry has its stored fields (the alert, `event_id` and `attempts`) and `text`, what `replay-dead` would post without `(replayed)`. `count` is 1 to 1000 (default 50); paging works as for the audit trail (`next` as `before`). Reading doesn't replay or change anything and isn't audited.
+
+```bash
+curl "localhost:8080/admin/alerts/dead?count=20" -H "Authorization: Bearer $AGENTMETER_ADMIN_TOKEN"
+# {"entries": [{"id": "1765700000000-0", "type": "breaker_open", "run": "ticket-4711", ..., "event_id": "1765690000000-3",
+#   "attempts": "10", "text": ":no_entry: AgentMeter: circuit breaker OPEN for run `ticket-4711`: ... (event 1765690000000-3)"}],
+#  "total": 1, "next": null}
+```
 
 **Operators.** Give each person or system its own token with `admin_tokens`, so the trail says who acted:
 

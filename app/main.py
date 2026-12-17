@@ -28,8 +28,10 @@ from app.events import (
     ADMIN_DENIED,
     AUDIT_ACTIONS,
     AUDIT_KEY,
+    DEAD_LETTER_KEY,
     add_audit,
     read_audit,
+    read_dead_letters,
 )
 from app.identity import RUN_ID_HEADER, IdentityError, is_valid_id, parse_identity
 from app.metrics import ProxyMetrics
@@ -376,6 +378,32 @@ def create_app(
             total = await client.xlen(AUDIT_KEY)
         except (redis.RedisError, OSError):
             log.exception("audit read failed")
+            return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
+        return JSONResponse({"entries": entries, "total": int(total), "next": older})
+
+    @app.get("/admin/alerts/dead")
+    async def get_dead_letters(
+        request: Request, count: int = 50, before: str | None = None
+    ) -> JSONResponse:
+        """Dead-lettered alerts (am:alerts:dead), newest first: ``count`` (1 to 1000),
+        older than the entry id ``before`` when paging. Each with its ``text``, ``attempts``
+        and the original ``event_id``. ``next`` is the ``before`` of the next page (null:
+        no older ones). Replaying stays a worker command (python -m worker.alerts
+        replay-dead): it posts to the webhook, which the proxy doesn't."""
+        if (denied := await _admin_denied(request, None)) is not None:
+            return denied
+        if not 1 <= count <= AUDIT_PAGE_MAX:
+            return JSONResponse({"detail": f"count must be 1 to {AUDIT_PAGE_MAX}"}, status_code=400)
+        if before is not None and not _STREAM_ID.fullmatch(before):
+            return JSONResponse(
+                {"detail": "before must be a stream id like 1765000000000-0"}, status_code=400
+            )
+        client = request.app.state.redis
+        try:
+            entries, older = await read_dead_letters(client, count, before)
+            total = await client.xlen(DEAD_LETTER_KEY)
+        except (redis.RedisError, OSError):
+            log.exception("dead letter read failed")
             return JSONResponse({"detail": "Budget store unavailable"}, status_code=503)
         return JSONResponse({"entries": entries, "total": int(total), "next": older})
 
