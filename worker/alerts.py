@@ -43,7 +43,6 @@ from typing import Any
 
 import httpx
 import redis.asyncio as redis
-from prometheus_client import start_http_server
 
 from app.config import Settings, load_settings
 from app.events import (
@@ -58,6 +57,7 @@ from app.events import (
     decode,
 )
 from app.metrics import WorkerMetrics
+from worker.metrics_http import serve_metrics
 
 log = logging.getLogger("agentmeter.worker")
 
@@ -341,8 +341,12 @@ async def main(argv: list[str] | None = None) -> int:
         return await dead_letter_command(args, settings)
     client = redis.from_url(settings.redis_url, decode_responses=True)
     metrics = WorkerMetrics()
-    start_http_server(settings.worker_metrics_port, registry=metrics.registry)
-    log.info("worker metrics on :%d/metrics", settings.worker_metrics_port)
+    serve_metrics(metrics.registry, settings)
+    log.info(
+        "worker metrics on :%d/metrics (%s)",
+        settings.worker_metrics_port,
+        "metrics_token required" if settings.metrics_token else "open",
+    )
     timeout = settings.alerts.webhook_timeout_seconds
     async with httpx.AsyncClient(timeout=timeout) as http:
         try:
