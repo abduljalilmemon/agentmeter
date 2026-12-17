@@ -341,6 +341,9 @@ class Settings(BaseSettings):
 
     upstream: str = "https://api.openai.com/v1"
     redis_url: str = "redis://localhost:6379/0"
+    # Connect and per-command timeout for the proxy's Redis client, and /healthz's ping.
+    # A call whose budget can't be checked in time is refused with 503 (fail closed).
+    redis_timeout_seconds: float = Field(default=1.0, gt=0, le=60)
     upstream_timeout_seconds: float = Field(default=600.0, gt=0)
     default_max_tokens: int = Field(default=1024, ge=1)
     # Models that reject max_tokens and need max_completion_tokens (OpenAI's reasoning

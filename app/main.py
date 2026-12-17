@@ -43,7 +43,6 @@ from app.settle_journal import SettleJournal
 from app.settle_retry import SettleRetries
 from app.sweeper import run_sweeper
 
-REDIS_TIMEOUT_S = 1.0
 log = logging.getLogger("agentmeter")
 
 
@@ -77,8 +76,8 @@ def create_app(
         await asyncio.to_thread(_warm_tokenizers, list(cfg.pricing))
         app.state.redis = redis.from_url(
             cfg.redis_url,
-            socket_connect_timeout=REDIS_TIMEOUT_S,
-            socket_timeout=REDIS_TIMEOUT_S,
+            socket_connect_timeout=cfg.redis_timeout_seconds,
+            socket_timeout=cfg.redis_timeout_seconds,
         )
         app.state.clock = RedisClock(app.state.redis, app.state.metrics.clock_offset.set)
         await app.state.clock.sync()  # before the first call names a day
@@ -278,7 +277,8 @@ def create_app(
     @app.get("/healthz")
     async def healthz(request: Request) -> JSONResponse:
         # Budgets can't be enforced without Redis, so the proxy is not healthy without it.
-        if await _redis_ok(request.app.state.redis):
+        state = request.app.state
+        if await _redis_ok(state.redis, state.settings.redis_timeout_seconds):
             return JSONResponse({"status": "ok", "redis": True})
         return JSONResponse({"status": "degraded", "redis": False}, status_code=503)
 
@@ -564,9 +564,10 @@ def _bearer_matches(request: Request, token: str) -> bool:
     return hmac.compare_digest(given.strip().encode(), token.encode())
 
 
-async def _redis_ok(client: redis.Redis) -> bool:
+async def _redis_ok(client: redis.Redis, seconds: float) -> bool:
     try:
-        return bool(await asyncio.wait_for(client.ping(), timeout=REDIS_TIMEOUT_S))
+        async with asyncio.timeout(seconds):
+            return bool(await client.ping())
     except (redis.RedisError, OSError, TimeoutError):
         return False
 

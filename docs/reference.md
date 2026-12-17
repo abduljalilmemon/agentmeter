@@ -115,7 +115,7 @@ An unknown model fails closed: a call that can't be priced can't be budgeted. An
 
 The first two are 502 (the upstream was never reached). The last is 504 (no response before `upstream_timeout_seconds`). When the upstream itself answers 4xx or 5xx, its status and body are passed through unchanged.
 
-**503 Budget store unavailable:** Redis is down, so no budget can be enforced and the call is refused (`type: agentmeter_budget_unavailable`). `/healthz` returns 503 at the same time.
+**503 Budget store unavailable:** Redis is down, or didn't answer within `redis_timeout_seconds` (1 s), so no budget can be enforced and the call is refused (`type: agentmeter_budget_unavailable`). `/healthz` returns 503 at the same time.
 
 **Cut streams:** if the upstream drops a stream, or ends it without `data: [DONE]`, the proxy finishes the stream with this event, and the OpenAI SDK raises `APIError`:
 
@@ -389,6 +389,7 @@ events:
 |---|---|---|
 | `upstream` | `https://api.openai.com/v1` | The OpenAI-compatible base URL to forward to. |
 | `redis_url` | `redis://localhost:6379/0` | The Redis that holds budgets (single node, see limitations). |
+| `redis_timeout_seconds` | `1` | Connect and per-command timeout of the proxy's Redis client (more than 0, at most 60), also `/healthz`'s ping. A call that can't reach Redis in time gets 503: raise it for a slow or distant Redis, at the cost of slower refusals while it's down. |
 | `default_max_tokens` | `1024` | Injected when a request sets no output limit; also the estimate's output side. |
 | `max_completion_tokens_models` | `[o1, o3, o4-mini, gpt-5]` | Models that get the injected limit as `max_completion_tokens` instead of `max_tokens`, because they reject `max_tokens`. Matched like `pricing`: the exact name, or the name followed by `-`. Add newer reasoning models (for example `gpt-5.1`) here. |
 | `pricing.<model>` | none | `{input, output}` in USD per 1M tokens, and optionally `cached_input`: the price of prompt tokens the provider served from its cache (`usage.prompt_tokens_details.cached_tokens`). Without it, cached tokens cost the full input price. Lookup is exact first, then the longest configured prefix followed by `-` (so `gpt-4o-mini-2024-07-18` uses `gpt-4o-mini`). |

@@ -69,6 +69,7 @@ def test_thresholds_fire_once_per_level_on_2_replicas(redis_db: redis.Redis) -> 
             "teams": {"core": {"monthly_usd": "0.0018"}},
         },
         loop={"step_cap": 100_000},  # refused calls count as steps; this test is about money
+        redis_timeout_seconds=10.0,  # many calls at once on one machine (test_concurrency.py)
     )
     apps = [
         create_app(settings, upstream_transport=httpx.ASGITransport(app=mock_app)) for _ in range(2)

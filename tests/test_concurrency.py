@@ -28,6 +28,9 @@ pytestmark = [pytest.mark.concurrency, pytest.mark.usefixtures("redis_db")]
 
 CALLS = 100
 NO_STEP_CAP = {"step_cap": 10_000}  # these tests are about money; 100 calls > default cap
+# 200 calls at once on one machine can keep a Redis reply waiting past the 1 s default,
+# which refuses the call with 503 (fail closed): give them room, as these test money.
+REDIS_TIMEOUT = 10.0
 FITS = 10
 BODY = {
     "model": "gpt-4o-mini",
@@ -53,7 +56,7 @@ async def _fire(urls: list[str], headers: dict[str, str]) -> list[httpx.Response
 def test_100_calls_2_replicas_exactly_10_fit(
     redis_db: redis.Redis, live_mock: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = make_settings(live_mock, loop=NO_STEP_CAP)
+    settings = make_settings(live_mock, loop=NO_STEP_CAP, redis_timeout_seconds=REDIS_TIMEOUT)
     est = estimate(PriceTable(settings.pricing), BODY["model"], BODY, settings.default_max_tokens)
     monkeypatch.setenv("MOCK_PROMPT_TOKENS", str(est.input_tokens))
     monkeypatch.setenv("MOCK_COMPLETION_TOKENS", str(est.max_output_tokens))
@@ -98,7 +101,7 @@ def test_usage_below_estimate_spent_is_exact_sum(
 ) -> None:
     """Mock usage (8 in, 20 out: 14 µUSD) is far below the estimate (62). Settles then
     return headroom while other calls are in flight; spent must still be the exact sum."""
-    settings = make_settings(live_mock, loop=NO_STEP_CAP)
+    settings = make_settings(live_mock, loop=NO_STEP_CAP, redis_timeout_seconds=REDIS_TIMEOUT)
     monkeypatch.setenv("MOCK_PROMPT_TOKENS", "8")
     monkeypatch.setenv("MOCK_COMPLETION_TOKENS", "20")
     monkeypatch.setenv("MOCK_DELAY_MS", "20")
