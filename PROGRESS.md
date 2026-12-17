@@ -261,6 +261,10 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - Compose passes `AGENTMETER_METRICS_TOKEN` (empty by default, so `/metrics` stays open) to the proxy and the worker. `deploy/prometheus.yml` has commented `authorization: {credentials_file: /etc/prometheus/metrics_token}` lines in both jobs, and compose a commented volume mounting `deploy/metrics_token`, which `.gitignore` keeps out of git. Prometheus config can't read environment variables, so the token goes in a file; before this, setting the token broke the bundled Prometheus.
   - Tests: `tests/test_deploy.py` (4: both services get the variable, no authorization by default, the uncommented lines give every job the mounted file, the file is ignored). Checked for real with a separate compose project with the token on: both Prometheus targets up, and a scrape without the token gets 401 from the proxy and the worker.
   - No new dependencies.
+- Test that the app re-measures the Redis clock (2026-12-17).
+  - `tests/test_redis_clock.py` had no test that the lifespan starts the 60 s re-measuring task: unwiring it passed. The new test fakes Redis `TIME` jumping a day ahead after startup and runs the task every 50 ms (the app's own interval is asserted to be the default 60 s): the budgets' day and `am_redis_clock_offset_seconds` follow, and nothing measures after shutdown.
+  - 6 mutations of the wiring; 5 fail it. The survivor drops the task from the shutdown cancel list, which the closing event loop then cancels anyway. `RedisClock.run`'s docstring now says the first measurement is one interval in (it said "sync first").
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

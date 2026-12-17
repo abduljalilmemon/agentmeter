@@ -130,3 +130,40 @@ def test_budget_keys_follow_the_redis_clock(redis_db: redis.Redis) -> None:
     end_of_day = redis_now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     expire_at = redis_db.expiretime(agent_key("bot", redis_now))
     assert expire_at == int(end_of_day.timestamp()) + 2 * DAY  # the Redis day's end + grace
+
+
+def test_the_app_measures_again_while_it_runs(
+    redis_db: redis.Redis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lifespan starts the re-measuring task: a Redis clock that jumps a day later is
+    followed by the budgets and the gauge, and measuring stops at shutdown."""
+    skew = {"days": 0}
+    calls = []
+
+    async def fake_time(self: aredis.Redis) -> tuple[int, int]:
+        calls.append(skew["days"])
+        t = time.time() + skew["days"] * DAY
+        return int(t), int(t % 1 * 1_000_000)
+
+    real_run = RedisClock.run
+
+    async def fast_run(self: RedisClock, interval: float = 60) -> None:
+        assert interval == 60  # the app keeps the default
+        await real_run(self, 0.05)
+
+    monkeypatch.setattr(aredis.Redis, "time", fake_time)
+    monkeypatch.setattr(RedisClock, "run", fast_run)
+    app = create_app(make_settings())
+    with TestClient(app):
+        today = app.state.budget.now().date()
+        assert today == datetime.now(UTC).date()  # measured at startup
+        skew["days"] = 1
+        deadline = time.monotonic() + 5
+        while app.state.budget.now().date() == today and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert app.state.budget.now().date() == today + timedelta(days=1)
+        offset = app.state.metrics.registry.get_sample_value("am_redis_clock_offset_seconds")
+        assert abs(offset - DAY) < 5
+    stopped = len(calls)
+    time.sleep(0.3)
+    assert len(calls) == stopped  # nothing measures after shutdown

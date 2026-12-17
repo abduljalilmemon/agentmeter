@@ -71,7 +71,8 @@ class RedisClock:
         return True
 
     async def run(self, interval: float = SYNC_SECONDS) -> None:
-        """Measure every ``interval`` seconds, until cancelled (``sync`` first)."""
+        """Measure every ``interval`` seconds until cancelled. The first measurement is one
+        interval in, so call ``sync`` before starting it."""
         while True:
             await asyncio.sleep(interval)
             await self.sync()
