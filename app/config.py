@@ -14,10 +14,11 @@ that is not a whole number of micro-USD is rejected rather than rounded.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -328,6 +329,28 @@ class Credential:
 
     def expired(self, now: datetime) -> bool:
         return self.expires is not None and now >= self.expires
+
+
+EXPIRY_WARNING = timedelta(days=7)  # at startup, warn about tokens expiring this soon
+
+
+def warn_expiring(
+    creds: list[Credential], log: logging.Logger, now: datetime | None = None
+) -> list[Credential]:
+    """Log a WARNING for each token that has expired or expires within EXPIRY_WARNING;
+    returns them. Run at startup by the proxy and the worker."""
+    now = now or datetime.now(UTC)
+    soon = [c for c in creds if c.expires is not None and c.expires - now < EXPIRY_WARNING]
+    for cred in soon:
+        log.warning(
+            "%s token operator=%s token=%s %s %s",
+            "metrics" if cred.scope == "metrics" else "admin",
+            cred.operator,
+            cred.kind,
+            "expired" if cred.expired(now) else "expires",
+            cred.expires.isoformat() if cred.expires else "",
+        )
+    return soon
 
 
 class Settings(BaseSettings):

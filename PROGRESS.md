@@ -285,6 +285,10 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 - CLAUDE.md's pre-commit command matches CI (2026-12-18).
   - It said `ruff check . && pytest`, but CI also runs `ruff format --check .`, and 15b5c86 passed locally and failed CI on formatting. It's now `ruff check . && ruff format --check . && pytest`, with `ruff format .` under Commands.
   - Tests: `tests/test_claude_md.py` reads the `ruff` steps from `.github/workflows/ci.yml` and fails if the pre-commit command lacks one (it fails against the old CLAUDE.md).
+- The worker warns about expiring tokens (2026-12-18).
+  - The worker's `/metrics` refuses expired tokens but never warned ahead, so the first sign was Prometheus scrapes failing. The proxy's startup warning moved to `warn_expiring()` in `app/config.py`, and the worker calls it at startup for the tokens its `/metrics` accepts, only while `metrics_token` is set (otherwise it checks no token, and the proxy already warns about the admin ones). Same message and 7-day window; the gauge stays the proxy's.
+  - Tests: `tests/test_worker_token_expiry.py` (8: expiring and expired metrics tokens, admin tokens it accepts, quiet when nothing expires soon or `/metrics` is open, and the window's edges, exactly 7 days not yet warned). The proxy's existing expiry tests pass unchanged. 9 mutations, all caught.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

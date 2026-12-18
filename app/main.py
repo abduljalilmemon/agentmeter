@@ -8,7 +8,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import httpx
 import redis.asyncio as redis
@@ -22,7 +22,7 @@ from app.budget import BudgetClient, LevelState, agent_key, team_key
 from app.call_scripts import CallScripts
 from app.chat import StreamHook, handle_chat, log_stream_result
 from app.clock import RedisClock
-from app.config import Credential, Settings, load_settings
+from app.config import Credential, Settings, load_settings, warn_expiring
 from app.estimate import encoding_for
 from app.events import (
     ADMIN_DENIED,
@@ -440,7 +440,6 @@ def create_app(
 
 AUDIT_PAGE_MAX = 1000
 RUNS_PAGE_MAX = 200
-EXPIRY_WARNING = timedelta(days=7)  # at startup, warn about tokens expiring this soon
 _STREAM_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
 _RUNS_CURSOR = re.compile(r"^\d{1,16}:[A-Za-z0-9._:-]{1,128}$")  # report.runs_cursor
 
@@ -457,20 +456,11 @@ def _warm_tokenizers(models: list[str]) -> None:
 def _token_expiries(cfg: Settings, metrics: ProxyMetrics) -> None:
     """Export each admin and metrics token's expiry, and warn about tokens that have
     expired or expire within a week."""
-    now = datetime.now(UTC)
-    for cred in [*cfg.admin_credentials(), *cfg.metrics_credentials()]:
-        if cred.expires is None:
-            continue
-        metrics.token_expiry.labels(cred.operator, cred.kind).set(cred.expires.timestamp())
-        if cred.expires - now < EXPIRY_WARNING:
-            log.warning(
-                "%s token operator=%s token=%s %s %s",
-                "metrics" if cred.scope == "metrics" else "admin",
-                cred.operator,
-                cred.kind,
-                "expired" if cred.expired(now) else "expires",
-                cred.expires.isoformat(),
-            )
+    creds = [*cfg.admin_credentials(), *cfg.metrics_credentials()]
+    for cred in creds:
+        if cred.expires is not None:
+            metrics.token_expiry.labels(cred.operator, cred.kind).set(cred.expires.timestamp())
+    warn_expiring(creds, log)
 
 
 async def _admin_denied(

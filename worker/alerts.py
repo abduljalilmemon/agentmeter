@@ -44,7 +44,7 @@ from typing import Any
 import httpx
 import redis.asyncio as redis
 
-from app.config import Settings, load_settings
+from app.config import Settings, load_settings, warn_expiring
 from app.events import (
     ADMIN_ACTION,
     ALERT_TYPES,
@@ -394,6 +394,8 @@ async def main(argv: list[str] | None = None) -> int:
     client = worker_redis(settings)
     metrics = WorkerMetrics()
     serve_metrics(metrics.registry, settings)
+    if settings.metrics_token is not None:  # tokens matter here only for /metrics
+        warn_expiring([*settings.metrics_credentials(), *settings.admin_credentials()], log)
     log.info(
         "worker metrics on :%d/metrics (%s)",
         settings.worker_metrics_port,
