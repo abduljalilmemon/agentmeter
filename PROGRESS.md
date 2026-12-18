@@ -268,6 +268,10 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 - Tests without tight timing (2026-12-18).
   - The Redis timeout tests asserted `/healthz` answered within 0.8 s of a 0.2 s timeout, which a slow CI runner could miss, right after fixing a flake of that kind. Now: a hung ping gives up (503, well under its 30 s), and a 1.5 s ping passes with a 10 s timeout, which the 1 s default wouldn't allow, so the setting is shown in use without a tight bound. The clock test compared dates and could fail across midnight UTC; it compares offsets now.
   - 6 mutations (the timeouts and the clock wiring), all caught.
+- Compose mounts a secrets folder, not the token file (2026-12-18).
+  - Uncommenting the token volume before creating `deploy/metrics_token` made Docker create a directory by that name; Prometheus then failed on it with no clear reason. Compose's `create_host_path: false` doesn't help: Docker Desktop created the directory anyway (checked). Compose now always mounts `deploy/secrets/` (in the repo, with a `.gitignore` that keeps everything but itself out of git) at `/etc/prometheus/secrets`, so turning the token on is: write `deploy/secrets/metrics_token`, uncomment the `authorization` lines.
+  - Checked with a separate compose project and the token on: without the file both targets are down with `no such file or directory`; once it's written they come up without a restart.
+  - Tests: `tests/test_deploy.py` (6: the folder is mounted rather than the file, the uncommented jobs read the token inside it, its contents are ignored, `git check-ignore` agrees). 5 mutations, all caught.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

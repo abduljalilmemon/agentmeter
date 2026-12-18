@@ -222,8 +222,5 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# The metrics token for the compose Prometheus (docker-compose.yml)
-deploy/metrics_token
-
 # tiktoken cache (CI)
 .tiktoken-cache/

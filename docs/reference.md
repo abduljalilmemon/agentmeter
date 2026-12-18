@@ -169,9 +169,11 @@ Example post:
 
 Every proxy replica serves `GET /metrics`. It's open by default, as Prometheus scrapes without credentials; set `metrics_token` to require `Authorization: Bearer <metrics_token>` (the admin token works too), and give Prometheus the token with `authorization: {credentials_file: ...}` in its scrape config. The alert worker serves its own on port `worker_metrics_port` (9101), under the same rule: give the worker the same `metrics_token` (and the admin tokens, which it accepts too) and the same token goes in both scrape jobs. It refuses expired tokens alike, but counts nothing in the `am_auth_*` metrics, which are the proxy's. `docker compose up` also starts Prometheus on [localhost:9090](http://localhost:9090), scraping the proxy and the worker ([deploy/prometheus.yml](../deploy/prometheus.yml)). Compose passes `AGENTMETER_METRICS_TOKEN` to both. To turn the token on there:
 
-1. Put the token in `deploy/metrics_token` (git ignores it): `printf %s "$AGENTMETER_METRICS_TOKEN" > deploy/metrics_token`.
-2. Uncomment the `deploy/metrics_token` volume of the `prometheus` service in `docker-compose.yml`, and the `authorization` lines of both jobs in `deploy/prometheus.yml`.
-3. `AGENTMETER_METRICS_TOKEN=... docker compose up -d`. Without step 2, Prometheus's scrapes get 401 and both targets show as down.
+1. Put the token in `deploy/secrets/metrics_token` (git ignores everything in that folder): `printf %s "$AGENTMETER_METRICS_TOKEN" > deploy/secrets/metrics_token`.
+2. Uncomment the `authorization` lines of both jobs in `deploy/prometheus.yml`.
+3. `AGENTMETER_METRICS_TOKEN=... docker compose up -d`. Without step 2, both targets show as down with a 401. Without the file, they're down with `unable to read file /etc/prometheus/secrets/metrics_token: ... no such file or directory`.
+
+Compose mounts the whole `deploy/secrets` folder rather than the token file: Docker creates a missing bind-mounted file as an empty directory (Docker Desktop does so even with `create_host_path: false`), and Prometheus would then fail on a directory with no clear reason.
 
 ![The three plan metrics in Prometheus after the scripted loop agent ran](prometheus.png)
 
