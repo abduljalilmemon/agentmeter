@@ -343,6 +343,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     # Connect and per-command timeout for the proxy's Redis client, and /healthz's ping.
     # A call whose budget can't be checked in time is refused with 503 (fail closed).
+    # The worker uses it too, adding its 5 s blocking read to the per-command timeout.
     redis_timeout_seconds: float = Field(default=1.0, gt=0, le=60)
     upstream_timeout_seconds: float = Field(default=600.0, gt=0)
     default_max_tokens: int = Field(default=1024, ge=1)

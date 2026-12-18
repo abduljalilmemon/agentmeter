@@ -66,6 +66,19 @@ BLOCK_MS = 5_000
 REPLAY_LIMIT = 100
 
 
+def worker_redis(settings: Settings, block_ms: int = BLOCK_MS) -> redis.Redis:
+    """The worker's Redis client: ``redis_timeout_seconds`` to connect, and for each
+    command that plus the blocking read (``block_ms``), so a quiet XREADGROUP isn't taken
+    for a dead Redis while a silent one still raises instead of hanging."""
+    timeout = settings.redis_timeout_seconds
+    return redis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        socket_connect_timeout=timeout,
+        socket_timeout=timeout + block_ms / 1000,
+    )
+
+
 class AlertWorker:
     def __init__(
         self,
@@ -305,7 +318,7 @@ async def dead_letter_command(args: argparse.Namespace, settings: Settings) -> i
     if args.limit < 1:
         print("--limit must be at least 1", file=sys.stderr)
         return 2
-    client = redis.from_url(settings.redis_url, decode_responses=True)
+    client = worker_redis(settings)
     try:
         if args.command == "list-dead":
             entries, _ = await dead_letters(client, limit=args.limit)
@@ -339,7 +352,7 @@ async def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=settings.log_level, format="%(levelname)s %(name)s: %(message)s")
     if args.command in ("list-dead", "replay-dead"):
         return await dead_letter_command(args, settings)
-    client = redis.from_url(settings.redis_url, decode_responses=True)
+    client = worker_redis(settings)
     metrics = WorkerMetrics()
     serve_metrics(metrics.registry, settings)
     log.info(
