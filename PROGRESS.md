@@ -282,6 +282,9 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - Compose: `restart: unless-stopped` on redis, proxy, worker and prometheus (not the fake upstream).
   - Tests: `tests/test_worker_recovery.py` (9: unreachable at startup, a FLUSHDB, a destroyed group with no repost, other errors not taken for a lost group, a retried older alert not moving the marker back, claimed entries counting, id ordering, and a lasting error waiting between tries) and the restart policy in `tests/test_deploy.py`. 10 mutations of the worker; 4 survived at first (taking the newest id, recording claimed entries, the id's sequence part, the pause between tries), and each is caught by a test added for it. Removing the worker's restart policy fails `test_deploy.py`.
   - No new dependencies.
+- CLAUDE.md's pre-commit command matches CI (2026-12-18).
+  - It said `ruff check . && pytest`, but CI also runs `ruff format --check .`, and 15b5c86 passed locally and failed CI on formatting. It's now `ruff check . && ruff format --check . && pytest`, with `ruff format .` under Commands.
+  - Tests: `tests/test_claude_md.py` reads the `ruff` steps from `.github/workflows/ci.yml` and fails if the pre-commit command lacks one (it fails against the old CLAUDE.md).
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
