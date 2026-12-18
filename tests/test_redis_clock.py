@@ -154,16 +154,20 @@ def test_the_app_measures_again_while_it_runs(
     monkeypatch.setattr(aredis.Redis, "time", fake_time)
     monkeypatch.setattr(RedisClock, "run", fast_run)
     app = create_app(make_settings())
+    def ahead() -> float:
+        """How far the budgets' clock is ahead of this machine's, in seconds."""
+        return (app.state.budget.now() - datetime.now(UTC)).total_seconds()
+
+    # Offsets, not dates, so the test doesn't depend on the time of day it runs.
     with TestClient(app):
-        today = app.state.budget.now().date()
-        assert today == datetime.now(UTC).date()  # measured at startup
+        assert abs(ahead()) < 60  # measured at startup: no skew yet
         skew["days"] = 1
-        deadline = time.monotonic() + 5
-        while app.state.budget.now().date() == today and time.monotonic() < deadline:
+        deadline = time.monotonic() + 30
+        while ahead() < DAY / 2 and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert app.state.budget.now().date() == today + timedelta(days=1)
+        assert abs(ahead() - DAY) < 60  # re-measured while running
         offset = app.state.metrics.registry.get_sample_value("am_redis_clock_offset_seconds")
         assert abs(offset - DAY) < 5
     stopped = len(calls)
-    time.sleep(0.3)
+    time.sleep(0.3)  # 6 intervals: a task still running would have measured again
     assert len(calls) == stopped  # nothing measures after shutdown

@@ -265,6 +265,9 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - `tests/test_redis_clock.py` had no test that the lifespan starts the 60 s re-measuring task: unwiring it passed. The new test fakes Redis `TIME` jumping a day ahead after startup and runs the task every 50 ms (the app's own interval is asserted to be the default 60 s): the budgets' day and `am_redis_clock_offset_seconds` follow, and nothing measures after shutdown.
   - 6 mutations of the wiring; 5 fail it. The survivor drops the task from the shutdown cancel list, which the closing event loop then cancels anyway. `RedisClock.run`'s docstring now says the first measurement is one interval in (it said "sync first").
   - No new dependencies.
+- Tests without tight timing (2026-12-18).
+  - The Redis timeout tests asserted `/healthz` answered within 0.8 s of a 0.2 s timeout, which a slow CI runner could miss, right after fixing a flake of that kind. Now: a hung ping gives up (503, well under its 30 s), and a 1.5 s ping passes with a 10 s timeout, which the 1 s default wouldn't allow, so the setting is shown in use without a tight bound. The clock test compared dates and could fail across midnight UTC; it compares offsets now.
+  - 6 mutations (the timeouts and the clock wiring), all caught.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.

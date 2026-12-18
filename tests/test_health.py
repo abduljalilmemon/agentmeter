@@ -1,3 +1,4 @@
+import asyncio
 import socket
 import time
 from collections.abc import Iterator
@@ -39,11 +40,8 @@ def test_redis_timeout_is_configurable(silent_redis: str) -> None:
     with TestClient(app) as client:
         kwargs = app.state.redis.connection_pool.connection_kwargs
         assert kwargs["socket_timeout"] == kwargs["socket_connect_timeout"] == 0.2
-        start = time.monotonic()
         resp = client.get("/healthz")
-        elapsed = time.monotonic() - start
     assert resp.status_code == 503
-    assert elapsed < 0.8  # the configured 0.2 s, not the 1 s default
 
 
 def test_redis_timeout_defaults_to_one_second() -> None:
@@ -63,18 +61,30 @@ def test_redis_timeout_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> 
     assert Settings().redis_timeout_seconds == 2.5
 
 
-def test_healthz_gives_up_on_a_ping_after_the_timeout(redis_db: redis.Redis) -> None:
-    import asyncio
-
-    app = create_app(Settings(redis_url=TEST_REDIS_URL, redis_timeout_seconds=0.2))
+def healthz_with_slow_ping(ping_seconds: float, timeout: float) -> tuple[int, float]:
+    """/healthz's status and how long it took, with a ping that answers after
+    ``ping_seconds`` (as if waiting for a free connection, not on a socket)."""
+    app = create_app(Settings(redis_url=TEST_REDIS_URL, redis_timeout_seconds=timeout))
     with TestClient(app) as client:
 
-        async def hang() -> bool:  # e.g. waiting for a free connection, not on a socket
-            await asyncio.sleep(30)
+        async def slow_ping() -> bool:
+            await asyncio.sleep(ping_seconds)
             return True
 
-        app.state.redis.ping = hang
+        app.state.redis.ping = slow_ping
         start = time.monotonic()
-        resp = client.get("/healthz")
-        elapsed = time.monotonic() - start
-    assert resp.status_code == 503 and elapsed < 0.8
+        status = client.get("/healthz").status_code
+        return status, time.monotonic() - start
+
+
+def test_healthz_gives_up_on_a_hung_ping(redis_db: redis.Redis) -> None:
+    status, elapsed = healthz_with_slow_ping(30, timeout=0.2)
+    assert status == 503
+    assert elapsed < 15  # gave up; didn't wait the 30 s out (loose: no speed assumed)
+
+
+def test_healthz_waits_as_long_as_configured(redis_db: redis.Redis) -> None:
+    # A 1.5 s ping is too slow for the 1 s default but well inside 10 s, so this
+    # shows the setting is used without timing anything tightly.
+    status, _ = healthz_with_slow_ping(1.5, timeout=10)
+    assert status == 200
