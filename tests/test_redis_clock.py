@@ -154,6 +154,7 @@ def test_the_app_measures_again_while_it_runs(
     monkeypatch.setattr(aredis.Redis, "time", fake_time)
     monkeypatch.setattr(RedisClock, "run", fast_run)
     app = create_app(make_settings())
+
     def ahead() -> float:
         """How far the budgets' clock is ahead of this machine's, in seconds."""
         return (app.state.budget.now() - datetime.now(UTC)).total_seconds()

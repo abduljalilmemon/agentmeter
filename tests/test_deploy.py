@@ -69,7 +69,5 @@ def test_the_secrets_folder_keeps_its_contents_out_of_git() -> None:
 def test_git_ignores_the_token_file() -> None:
     if not (REPO_ROOT / ".git").exists():
         pytest.skip("not a git checkout")
-    result = subprocess.run(
-        ["git", "check-ignore", "-q", TOKEN_FILE], cwd=REPO_ROOT, check=False
-    )
+    result = subprocess.run(["git", "check-ignore", "-q", TOKEN_FILE], cwd=REPO_ROOT, check=False)
     assert result.returncode == 0  # 0: ignored
