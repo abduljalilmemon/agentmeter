@@ -94,13 +94,19 @@ class AlertWorker:
         self._http = http
         self.consumer = consumer
         self._claim_cursor = "0-0"
+        self.retry_pause = 1.0  # seconds to wait after a Redis error before trying again
+        # The newest am:events id this worker has seen. A lost group is recreated just
+        # after it, so old alerts aren't posted again but newer ones still are.
+        self.last_seen: str | None = None
         self.posted = 0  # webhook posts that got a 2xx (for logs and tests)
         self.dead = 0  # alerts dead-lettered after max_attempts
 
-    async def ensure_group(self) -> None:
+    async def ensure_group(self, start: str = "0") -> None:
+        """Create the consumer group (and the stream) if missing, delivering entries after
+        ``start``: "0" is the whole stream."""
         try:
-            await self._redis.xgroup_create(STREAM_KEY, ALERTS_GROUP, id="0", mkstream=True)
-            log.info("created consumer group %s on %s", ALERTS_GROUP, STREAM_KEY)
+            await self._redis.xgroup_create(STREAM_KEY, ALERTS_GROUP, id=start, mkstream=True)
+            log.info("created consumer group %s on %s from %s", ALERTS_GROUP, STREAM_KEY, start)
         except redis.ResponseError as exc:
             if "BUSYGROUP" not in str(exc):
                 raise
@@ -116,6 +122,7 @@ class AlertWorker:
         live = [(_s(i), f) for i, f in claimed if f is not None]  # None: trimmed by MAXLEN
         deliveries = await self._delivery_counts([i for i, _ in live])
         for entry_id, fields in live:
+            self._saw(entry_id)
             if deliveries.get(entry_id, 0) > self._settings.alerts.max_attempts:
                 await self._dead_letter(entry_id, decode(fields), deliveries[entry_id])
             else:
@@ -127,19 +134,46 @@ class AlertWorker:
         )
         for _stream, entries in response or []:
             for entry_id, fields in entries:
+                self._saw(_s(entry_id))
                 await self._handle(_s(entry_id), decode(fields), retry=False)
                 handled += 1
         return handled
 
+    def _saw(self, entry_id: str) -> None:
+        if self.last_seen is None or _id_key(entry_id) > _id_key(self.last_seen):
+            self.last_seen = entry_id
+
     async def run_forever(self) -> None:
-        await self.ensure_group()
-        log.info("alert worker %s started (webhook %s)", self.consumer, self._webhook_state())
+        """Deliver until cancelled. Redis being unreachable, at startup or later, is
+        logged and retried; so is a lost consumer group (the stream deleted, a FLUSHDB),
+        which is recreated after the last entry seen."""
+        group_ready = False
         while True:
             try:
+                if not group_ready:
+                    await self.ensure_group(self.last_seen or "0")
+                    group_ready = True
+                    log.info(
+                        "alert worker %s started (webhook %s)",
+                        self.consumer,
+                        self._webhook_state(),
+                    )
                 await self.run_once(block_ms=BLOCK_MS)
+            except redis.ResponseError as exc:
+                if "NOGROUP" not in str(exc):
+                    log.warning("worker loop error: %r", exc)
+                    await asyncio.sleep(self.retry_pause)
+                    continue
+                log.warning(
+                    "consumer group %s is gone (stream deleted or flushed?); recreating it "
+                    "after %s. Alerts pending in the old group are lost.",
+                    ALERTS_GROUP,
+                    self.last_seen or "the start of the stream",
+                )
+                group_ready = False
             except (redis.RedisError, OSError) as exc:
                 log.warning("worker loop error: %r", exc)
-                await asyncio.sleep(1)
+                await asyncio.sleep(self.retry_pause)
 
     async def _delivery_counts(self, entry_ids: list[str]) -> dict[str, int]:
         """times_delivered for claimed entries (XAUTOCLAIM has just incremented it)."""
@@ -275,6 +309,11 @@ async def replay_dead(
         }
         await add_audit(client, settings.events.audit_maxlen, event)
     return result
+
+
+def _id_key(entry_id: str) -> tuple[int, int]:
+    ms, _, seq = entry_id.partition("-")
+    return int(ms), int(seq or 0)
 
 
 def _s(value: Any) -> str:

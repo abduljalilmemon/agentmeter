@@ -71,3 +71,10 @@ def test_git_ignores_the_token_file() -> None:
         pytest.skip("not a git checkout")
     result = subprocess.run(["git", "check-ignore", "-q", TOKEN_FILE], cwd=REPO_ROOT, check=False)
     assert result.returncode == 0  # 0: ignored
+
+
+def test_the_services_restart_on_their_own() -> None:
+    # Without a restart policy, a worker that exits stays down and alerts stop silently.
+    services = yaml.safe_load(COMPOSE)["services"]
+    for name in ("redis", "proxy", "worker", "prometheus"):
+        assert services[name].get("restart") == "unless-stopped", name

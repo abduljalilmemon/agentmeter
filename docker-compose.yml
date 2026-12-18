@@ -1,6 +1,9 @@
 services:
+  # restart: a process that exits (a crash, an error at startup) comes back on its own;
+  # `docker compose stop` still stops it. mock_upstream is a test fake and doesn't.
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
       - "6379:6379"
     healthcheck:
@@ -26,6 +29,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
@@ -51,6 +55,7 @@ services:
       context: .
       dockerfile: Dockerfile
     command: ["python", "-m", "worker.alerts"]
+    restart: unless-stopped
     expose:
       - "9101"  # /metrics (am_alerts_delivered_total, am_alerts_dead_total)
     environment:
@@ -63,6 +68,7 @@ services:
 
   prometheus:
     image: prom/prometheus:v2.55.1
+    restart: unless-stopped
     ports:
       - "9090:9090"
     volumes:

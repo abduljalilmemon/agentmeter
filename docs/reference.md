@@ -156,6 +156,8 @@ All values are strings: money in integer micro-USD, thresholds in integer basis 
 - Once the cause is fixed (a wrong webhook URL, a revoked Slack hook), replay them: `python -m worker.alerts list-dead` prints the oldest (`--limit`, default 100), and `python -m worker.alerts replay-dead` posts them to the webhook again, oldest first, or only those given with `--id <am:alerts:dead id>` (repeatable). The text ends with `(replayed)` and keeps the original `(event <id>)`. Each one is deleted from `am:alerts:dead` only after a 2xx; a failed one stays for the next replay, and the command exits 1. With compose: `docker compose run --rm worker python -m worker.alerts replay-dead`. Run one replay at a time, as two at once can post an alert twice. The admin console lists them too (read-only, `GET /admin/alerts/dead`, see [Admin](#admin)); replaying stays a worker command, because only the worker posts to the webhook.
 - Each post ends with `(event <stream id>)`, so a repeated delivery can be recognized as the same alert.
 - The group is created on first start from the beginning of the stream, so alerts written before the worker ever ran are still delivered.
+- Redis being unreachable, at startup or later, is logged (`worker loop error`) and retried every second; the worker doesn't exit. If the group disappears (the stream deleted, a `FLUSHDB`), it's recreated just after the newest entry this worker had seen, so alerts written since are delivered and older ones aren't posted again. Alerts that were pending in the lost group are lost (logged at WARNING).
+- In compose, every service but the fake upstream has `restart: unless-stopped`, so a process that does exit comes back.
 
 Example post:
 
