@@ -25,6 +25,9 @@ Worker (its own port, ``worker_metrics_port``):
 
     am_alerts_delivered_total               webhook posts answered 2xx
     am_alerts_dead_total                    alerts dead-lettered after max_attempts
+    am_worker_last_loop_timestamp_seconds   when the loop last got through to Redis
+    am_alerts_pending                       alerts read but not acked (failing posts)
+    am_alerts_lag                           am:events entries the group hasn't read
 
 ``am_proxy_overhead_seconds``: wall time from the route handler's start until the proxy
 has a response to return, minus the time spent waiting for the upstream. For a plain
@@ -142,4 +145,19 @@ class WorkerMetrics:
         )
         self.dead = Counter(
             "am_alerts_dead", "Alerts dead-lettered after max_attempts", registry=self.registry
+        )
+        self.last_loop = Gauge(
+            "am_worker_last_loop_timestamp_seconds",
+            "When this worker last finished a pass of its loop against Redis (unix seconds)",
+            registry=self.registry,
+        )
+        self.pending = Gauge(
+            "am_alerts_pending",
+            "Alerts read by a worker of the group but not acked yet (failing posts)",
+            registry=self.registry,
+        )
+        self.lag = Gauge(
+            "am_alerts_lag",
+            "am:events entries the group hasn't read yet (NaN: Redis can't tell)",
+            registry=self.registry,
         )

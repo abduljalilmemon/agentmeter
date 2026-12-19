@@ -1,0 +1,28 @@
+# Prometheus alerting rules for AgentMeter (loaded by deploy/prometheus.yml).
+# Examples to tune: Prometheus evaluates them, but sending them anywhere needs an
+# Alertmanager, which this compose file doesn't run. See docs/reference.md, Metrics.
+groups:
+  - name: agentmeter-worker
+    rules:
+      - alert: AgentMeterWorkerDown
+        expr: up{job="agentmeter-worker"} == 0
+        for: 2m
+        annotations:
+          summary: "The alert worker's /metrics can't be scraped: budget alerts may not be delivered."
+      - alert: AgentMeterWorkerStalled
+        # The loop sets this after every pass, at least every 5 s while Redis answers.
+        expr: time() - am_worker_last_loop_timestamp_seconds > 60
+        for: 1m
+        annotations:
+          summary: "The alert worker hasn't completed a pass against Redis in over a minute."
+      - alert: AgentMeterAlertsFailing
+        # Pending: read but not acked, so posts to the webhook keep failing.
+        expr: max(am_alerts_pending) > 0
+        for: 10m
+        annotations:
+          summary: "Alerts have been failing to post to the webhook for 10 minutes."
+      - alert: AgentMeterAlertsBehind
+        expr: max(am_alerts_lag) > 1000
+        for: 5m
+        annotations:
+          summary: "The alert worker is more than 1000 events behind am:events."

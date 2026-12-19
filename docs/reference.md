@@ -195,6 +195,11 @@ Compose mounts the whole `deploy/secrets` folder rather than the token file: Doc
 | `am_auth_token_expiry_timestamp_seconds` | gauge | `operator`, `token` (`current`, `previous`) | When each operator token with an expiry stops working (unix seconds). Alert on `am_auth_token_expiry_timestamp_seconds - time() < 7 * 86400`. |
 | `am_alerts_delivered_total` | counter | none | Worker: alerts the webhook accepted (2xx). |
 | `am_alerts_dead_total` | counter | none | Worker: alerts dead-lettered after `alerts.max_attempts`. |
+| `am_worker_last_loop_timestamp_seconds` | gauge | none | Worker: when its loop last finished a pass against Redis (unix seconds); at least every 5 s while Redis answers, and frozen while the loop fails. `0` until the first pass. |
+| `am_alerts_pending` | gauge | none | Worker: alerts the group has read but not acknowledged, i.e. posts that keep failing (until retried or dead-lettered). The same for every worker of the group: use `max()`. |
+| `am_alerts_lag` | gauge | none | Worker: `am:events` entries the group hasn't read yet. `NaN` when Redis can't tell (entries deleted or trimmed before being read). Use `max()`. |
+
+**Worker health.** [deploy/alert_rules.yml](../deploy/alert_rules.yml), loaded by the compose Prometheus, has example rules: `AgentMeterWorkerDown` (the worker can't be scraped for 2 minutes), `AgentMeterWorkerStalled` (`time() - am_worker_last_loop_timestamp_seconds > 60` for a minute: Redis unreachable, or the loop stuck), `AgentMeterAlertsFailing` (alerts pending for 10 minutes: the webhook keeps refusing them) and `AgentMeterAlertsBehind` (more than 1000 unread events for 5 minutes). Tune the thresholds to your traffic. Prometheus only evaluates them (see Alerts in its UI); sending them anywhere needs an Alertmanager, which compose doesn't run.
 
 **`am_proxy_overhead_seconds`** is the wall time from when the proxy has received the whole request body until it has a response to return, minus the time spent waiting for the upstream:
 

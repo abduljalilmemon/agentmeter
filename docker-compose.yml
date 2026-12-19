@@ -74,6 +74,7 @@ services:
       - "9090:9090"
     volumes:
       - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
       # A folder, not a single file: Docker would create a missing file as a directory.
       # With AGENTMETER_METRICS_TOKEN set, put the same token in
       # deploy/secrets/metrics_token (git ignores it) and uncomment the authorization

@@ -3,6 +3,9 @@ global:
   scrape_interval: 5s
   evaluation_interval: 5s
 
+rule_files:
+  - alert_rules.yml  # next to this file in the container: /etc/prometheus/alert_rules.yml
+
 scrape_configs:
   - job_name: agentmeter-proxy
     metrics_path: /metrics

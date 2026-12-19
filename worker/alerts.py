@@ -35,9 +35,11 @@ import argparse
 import asyncio
 import getpass
 import logging
+import math
 import os
 import socket
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -100,6 +102,7 @@ class AlertWorker:
         # The newest am:events id this worker has seen. A lost group is recreated just
         # after it, so old alerts aren't posted again but newer ones still are.
         self.last_seen: str | None = None
+        self.clock = time.time
         self.posted = 0  # webhook posts that got a 2xx (for logs and tests)
         self.dead = 0  # alerts dead-lettered after max_attempts
 
@@ -161,6 +164,7 @@ class AlertWorker:
                         self._webhook_state(),
                     )
                 await self.run_once(block_ms=BLOCK_MS)
+                await self.observe()
             except redis.ResponseError as exc:
                 if "NOGROUP" not in str(exc):
                     log.warning("worker loop error: %r", exc)
@@ -176,6 +180,17 @@ class AlertWorker:
             except (redis.RedisError, OSError) as exc:
                 log.warning("worker loop error: %r", exc)
                 await asyncio.sleep(self.retry_pause)
+
+    async def observe(self) -> None:
+        """Update the health gauges after a pass of the loop: the group's backlog and when
+        this worker last got through to Redis. A stuck or failing loop stops the clock."""
+        for group in await self._redis.xinfo_groups(STREAM_KEY):
+            if _s(group["name"]) == ALERTS_GROUP:
+                self.metrics.pending.set(int(group["pending"]))
+                lag = group.get("lag")  # None when entries were deleted or trimmed unread
+                self.metrics.lag.set(math.nan if lag is None else int(lag))
+                break
+        self.metrics.last_loop.set(self.clock())
 
     async def _delivery_counts(self, entry_ids: list[str]) -> dict[str, int]:
         """times_delivered for claimed entries (XAUTOCLAIM has just incremented it)."""
