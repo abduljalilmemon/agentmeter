@@ -32,11 +32,14 @@ TEST_PRICING = {
 }
 
 
+_ALERT_VARS = ("ALERT_WEBHOOK", "ALERT_WEBHOOK_SECRET")
+
+
 @pytest.fixture(autouse=True)
 def _clean_agentmeter_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the developer's AGENTMETER_* / ALERT_WEBHOOK vars from leaking into tests."""
+    """Keep the developer's AGENTMETER_* / ALERT_WEBHOOK* vars from leaking into tests."""
     for name in list(os.environ):
-        if (name.startswith("AGENTMETER_") and name not in _TEST_KNOBS) or name == "ALERT_WEBHOOK":
+        if (name.startswith("AGENTMETER_") and name not in _TEST_KNOBS) or name in _ALERT_VARS:
             monkeypatch.delenv(name)
 
 

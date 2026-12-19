@@ -61,6 +61,7 @@ services:
     environment:
       AGENTMETER_REDIS_URL: redis://redis:6379/0
       ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
+      ALERT_WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET:-}
       AGENTMETER_METRICS_TOKEN: ${AGENTMETER_METRICS_TOKEN:-}
     depends_on:
       redis:

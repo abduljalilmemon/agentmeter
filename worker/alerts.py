@@ -6,7 +6,8 @@ before the worker first ran are still delivered):
 
 - ``threshold_crossed``, ``threshold_committed`` and ``breaker_open`` are POSTed as
   ``{"text": ...}`` to
-  ``alerts.webhook_url``. The entry is XACKed only after a 2xx. Otherwise it stays
+  ``alerts.webhook_url``, signed when ``alerts.webhook_secret`` is set
+  (worker/webhook.py). The entry is XACKed only after a 2xx. Otherwise it stays
   pending and is retried, by this or any other worker, once it has been idle for
   ``alerts.retry_idle_seconds`` (XAUTOCLAIM). Delivery is at least once.
 - Every other event type is acked without posting.
@@ -58,6 +59,7 @@ from app.events import (
 )
 from app.metrics import WorkerMetrics
 from worker.metrics_http import serve_metrics
+from worker.webhook import post_alert
 
 log = logging.getLogger("agentmeter.worker")
 
@@ -227,7 +229,7 @@ class AlertWorker:
             await self._ack(entry_id)
             return
         try:
-            resp = await self._http.post(url, json={"text": text})
+            resp = await post_alert(self._http, self._settings, text)
         except httpx.HTTPError as exc:
             log.warning("webhook post failed for %s (will retry): %r", entry_id, exc)
             return
@@ -285,7 +287,7 @@ async def replay_dead(
     for dead_id, fields in entries:
         text = f"{dead_letter_text(fields)} (replayed)"
         try:
-            resp = await http.post(url, json={"text": text})
+            resp = await post_alert(http, settings, text)
             ok = resp.is_success
             why = f"webhook answered {resp.status_code}"
         except httpx.HTTPError as exc:

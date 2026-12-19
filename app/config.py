@@ -230,6 +230,9 @@ class AlertsConfig(_Model):
     # level. Empty: off.
     committed_bps: list[Bps] = Field(default_factory=list, alias="committed_thresholds")
     webhook_url: str | None = None
+    # Signs each post (HMAC-SHA256 headers, see worker/webhook.py) so the receiver can
+    # tell it came from AgentMeter. Unset or empty: posts are unsigned.
+    webhook_secret: SecretStr | None = None
     # A failed webhook post stays pending and is retried once idle this long (XAUTOCLAIM).
     retry_idle_seconds: float = Field(default=30.0, gt=0)
     webhook_timeout_seconds: float = Field(default=10.0, gt=0)
@@ -244,7 +247,7 @@ class AlertsConfig(_Model):
             raise ValueError("alert thresholds must be strictly increasing")
         return v
 
-    @field_validator("webhook_url", mode="before")
+    @field_validator("webhook_url", "webhook_secret", mode="before")
     @classmethod
     def _empty_is_none(cls, v: Any) -> Any:
         return None if v == "" else v

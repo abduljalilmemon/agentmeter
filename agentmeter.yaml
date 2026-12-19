@@ -40,6 +40,7 @@ alerts:
   thresholds: [0.5, 0.75, 0.9]   # of each budget level's limit, measured on spent
   committed_thresholds: []       # early warning on spent + calls in progress, e.g. [0.9]
   webhook_url: ${ALERT_WEBHOOK}  # Slack-compatible; unset: the worker only logs alerts
+  webhook_secret: ${ALERT_WEBHOOK_SECRET}  # signs each post; unset: unsigned
   retry_idle_seconds: 30         # a failed post is retried after being pending this long
 events:
   stream_maxlen: 100000          # am:events, XADD MAXLEN ~
