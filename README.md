@@ -279,6 +279,10 @@ The benchmark connects to `127.0.0.1` by default, not `localhost`. On Windows, `
 - [PROGRESS.md](PROGRESS.md): what was built when, and why things were done the way they were.
 - [PLAN.md](PLAN.md): the original plan.
 
+## License
+
+MIT: use, change and share it freely, including in commercial work, as long as the copyright notice stays. See [LICENSE](LICENSE).
+
 ## Development
 
 ```bash
