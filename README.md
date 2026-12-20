@@ -175,7 +175,11 @@ A refused call gets HTTP status **429** with a normal OpenAI-style error, so the
 
   ![Admin console with one stopped agent and the audit trail](docs/admin-console.png)
 
-- **Alerts:** set `alerts.webhook_url` to a Slack webhook. You get one message when a budget passes 50%, 75% and 90%, and one when a run is stopped. Each warning is sent only once.
+- **Alerts:** set `alerts.webhook_url` to a Slack webhook. You get one message when a budget passes 50%, 75% and 90%, and one when a run is stopped.
+  - Each warning is sent once. Very rarely (the alert worker crashing at just the wrong moment) a message arrives twice; every message ends with an event id, so a repeat is easy to spot.
+  - If the webhook is down, the message is tried again later. One that keeps failing is put aside, and can be sent again once the webhook works (`python -m worker.alerts replay-dead`).
+  - Set `ALERT_WEBHOOK_SECRET` and every message is signed, so a receiver of your own can check that it really came from AgentMeter and not from someone who found the webhook address.
+- **Health:** `docker compose ps` shows AgentMeter and the alert worker as `healthy` or `unhealthy`. The worker counts as healthy only if it's actually getting through to Redis, not just running. Prometheus also has example rules for an alert worker that is down, stuck, or failing to deliver ([deploy/alert_rules.yml](deploy/alert_rules.yml)).
 - **Charts:** every copy of AgentMeter serves numbers at `/metrics` (set `metrics_token` to require a password for them), and `docker compose up` also starts Prometheus on [localhost:9090](http://localhost:9090).
 
   ![The three plan metrics in Prometheus after the scripted loop agent ran](docs/prometheus.png)
