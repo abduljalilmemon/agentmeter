@@ -1,8 +1,10 @@
--- reserve.lua: all-or-nothing budget reservation across levels (run ⊂ agent ⊂ team).
+-- reserve.lua: all-or-nothing budget reservation across levels (run ⊂ agent ⊂ team ⊂
+-- global, each present when configured).
 --
 -- KEYS[1]          reservation index  am:resv (ZSET: id -> expiry, unix ms, Redis clock)
 -- KEYS[2]          reservation hash   am:r:{id} (amount + level keys)
--- KEYS[3..n+2]     level hashes       am:b:run:..., am:b:agent:..., am:b:team:...
+-- KEYS[3..n+2]     level hashes       am:b:run:..., am:b:agent:..., am:b:team:...,
+--                                     am:b:global:...
 -- KEYS[n+3]        event stream       am:events (threshold_committed)
 -- ARGV[1]          reservation id
 -- ARGV[2]          estimate, integer micro-USD

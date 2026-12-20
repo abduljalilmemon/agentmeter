@@ -76,6 +76,10 @@ def team_key(team: str, now: datetime) -> str:
     return f"am:b:team:{team}:{now:%Y%m}"
 
 
+def global_key(now: datetime) -> str:
+    return f"am:b:global:{now:%Y%m%d}"
+
+
 def run_stats_key(run_id: str) -> str:
     """The run report's running totals (settle.lua), expiring with the run key."""
     return f"am:run:{run_id}:stats"
@@ -98,7 +102,7 @@ def _end_of_month(now: datetime) -> int:
 
 @dataclass(frozen=True, slots=True)
 class Level:
-    name: str  # "run" | "agent" | "team"
+    name: str  # "run" | "agent" | "team" | "global"
     key: str
     limit: int  # micro-USD
     expire_at: int  # unix seconds
@@ -202,6 +206,8 @@ class BudgetClient:
         now = now or self.now()
         budgets = self._settings.budgets
         run_limit = identity.run_budget if identity.run_budget is not None else budgets.default_run
+        if budgets.max_run is not None:
+            run_limit = min(run_limit, budgets.max_run)
         levels = [
             Level(
                 "run",
@@ -228,6 +234,16 @@ class BudgetClient:
                     team_key(identity.team, now),
                     team.monthly,
                     _end_of_month(now) + PERIOD_GRACE_SECONDS,
+                    fixed_limit=False,
+                )
+            )
+        if budgets.global_daily is not None:
+            levels.append(
+                Level(
+                    "global",
+                    global_key(now),
+                    budgets.global_daily,
+                    _end_of_day(now) + PERIOD_GRACE_SECONDS,
                     fixed_limit=False,
                 )
             )

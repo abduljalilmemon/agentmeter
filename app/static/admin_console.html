@@ -403,6 +403,17 @@ function alertKind(type) {
 function alertPlain(text) {
   return String(text || "").replace(/^:[a-z_]+: AgentMeter: /, "");
 }
+// The Budgets card's groups, in order: [title, period, rows, name field]. Groups with no
+// rows are left out. "Everything" is global_daily_usd, null when it's off.
+function budgetGroups(body) {
+  const groups = [
+    ["Everything", "today, " + body.day + " UTC", body.global ? [body.global] : [], "global"],
+    ["Agents", "today, " + body.day + " UTC", body.agents, "agent"],
+    ["Teams", "this month, " + body.month + " UTC", body.teams, "team"],
+  ];
+  return groups.filter((g) => g[2].length > 0);
+}
+
 // --- end pure helpers ---
 
 const TOKEN_KEY = "agentmeter.adminToken";  // shared with the run report page
@@ -516,19 +527,14 @@ async function loadBudgets() {
   if (!r.ok) { toast("Budgets unavailable: HTTP " + r.status); return; }
   const list = $("budgets-list");
   list.replaceChildren();
-  const groups = [
-    ["Agents", "today, " + r.body.day + " UTC", r.body.agents, "agent"],
-    ["Teams", "this month, " + r.body.month + " UTC", r.body.teams, "team"],
-  ];
+  const groups = budgetGroups(r.body);
   for (const [title, period, rows, kind] of groups) {
-    if (!rows.length) continue;
     const h = el("h3", "", title + " ");
     h.appendChild(el("span", "", period));
     list.appendChild(h);
     for (const b of rows) list.appendChild(budgetRow(b[kind], b));
   }
-  const empty = !r.body.agents.length && !r.body.teams.length;
-  $("budgets-empty").hidden = !empty;
+  $("budgets-empty").hidden = groups.length > 0;
 }
 
 function budgetRow(name, b) {

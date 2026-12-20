@@ -9,6 +9,8 @@ pricing:            # USD per 1M tokens
   gemini-2.5-flash: {input: 0.30, output: 2.50}  # cached_input: price of cache reads
 budgets:
   default_run_usd: 0.50
+  max_run_usd: 5                 # X-AM-Run-Budget can't ask for more than this
+  # global_daily_usd: 100        # one daily ceiling for every call, whatever its headers
   agents:
     support-bot: {daily_usd: 20}
   teams:

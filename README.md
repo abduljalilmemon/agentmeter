@@ -81,6 +81,11 @@ flowchart TB
 
 The run budget is always on (50 cents by default). Agent and team budgets apply only if you set them up.
 
+The run budget and the labels come from your agent, so a badly broken agent could ask for a huge budget, or start a new run for every call. Two settings put limits out of its reach:
+
+- `max_run_usd`: the most any run can get. If an agent asks for more, it gets this much. The shipped settings use $5.
+- `global_daily_usd`: one budget for **every** call in a day, whatever labels it carries. Think of it as the ceiling for the whole building, above every room's own limit.
+
 ## When a run is stopped
 
 Besides money, AgentMeter watches for an agent that's stuck. Each run has a **circuit breaker**, like the fuse in your house: normally *closed* (calls go through), and *open* when something is wrong (every call is refused).
@@ -142,7 +147,7 @@ You tell AgentMeter who is calling with a few extra HTTP headers. All of them ar
 | Header | What it means | Example |
 |---|---|---|
 | `X-AM-Run-Id` | Which run this call belongs to. Calls with the same id share one budget. If you leave it out, every call is its own run. | `ticket-4711` |
-| `X-AM-Run-Budget` | The run's budget in US dollars. Only the first call of a run sets it. | `0.25` |
+| `X-AM-Run-Budget` | The run's budget in US dollars. Only the first call of a run sets it, and never above `max_run_usd`. | `0.25` |
 | `X-AM-Agent` | The agent's name, for its daily budget. | `support-bot` |
 | `X-AM-Team` | The team's name, for its monthly budget. | `platform` |
 | `X-AM-Loop-Exempt` | `true` turns off the loop check for this call. The 50-call cap still applies. | `true` |
@@ -189,6 +194,8 @@ pricing:                              # US dollars per 1 million tokens
   gpt-4o-mini: {input: 0.15, output: 0.60, image: {base: 2833, tile: 5667}}  # image rule
 budgets:
   default_run_usd: 0.50               # when a call doesn't send X-AM-Run-Budget
+  max_run_usd: 5                      # a run can't ask for more than this
+  global_daily_usd: 100               # every call together, per day
   agents:
     support-bot: {daily_usd: 20}
   teams:

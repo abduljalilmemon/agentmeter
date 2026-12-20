@@ -268,6 +268,17 @@ CASES = {
     "alertPlain('plain text')": "plain text",
     "alertPlain('x :warning: AgentMeter: y')": "x :warning: AgentMeter: y",
     "alertPlain(undefined)": "",
+    "budgetGroups({day: 'D', month: 'M', global: null, agents: [], teams: []})": [],
+    "budgetGroups({day: 'D', month: 'M', global: {global: 'all calls'}, agents: [], teams: []})": [
+        ["Everything", "today, D UTC", [{"global": "all calls"}], "global"]
+    ],
+    "budgetGroups({day: 'D', month: 'M', global: null, agents: [{agent: 'a'}], "
+    "teams: [{team: 't'}]})": [
+        ["Agents", "today, D UTC", [{"agent": "a"}], "agent"],
+        ["Teams", "this month, M UTC", [{"team": "t"}], "team"],
+    ],
+    "budgetGroups({day: 'D', month: 'M', global: {global: 'g'}, agents: [{agent: 'a'}], "
+    "teams: []}).map((g) => g[0])": ["Everything", "Agents"],
 }
 
 

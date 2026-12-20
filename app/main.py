@@ -18,7 +18,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app import proxy
 from app.breaker import BreakerClient
-from app.budget import BudgetClient, LevelState, agent_key, team_key
+from app.budget import BudgetClient, LevelState, agent_key, global_key, team_key
 from app.call_scripts import CallScripts
 from app.chat import StreamHook, handle_chat, log_stream_result
 from app.clock import RedisClock
@@ -235,7 +235,8 @@ def create_app(
     async def list_budgets(request: Request) -> JSONResponse:
         """Spend of every configured agent today and every configured team this month
         (UTC periods, as the budgets count them), against the configured limit. Sorted by
-        name; a name without a call in the period shows 0."""
+        name; a name without a call in the period shows 0. ``global``: every call today
+        against ``global_daily_usd``, or null when that's off."""
         if (denied := await _admin_denied(request, None)) is not None:
             return denied
         cfg: Settings = request.app.state.settings
@@ -243,6 +244,9 @@ def create_app(
         agents = sorted(n for n in cfg.budgets.agents if is_valid_id(n))
         teams = sorted(n for n in cfg.budgets.teams if is_valid_id(n))
         keys = [agent_key(n, now) for n in agents] + [team_key(n, now) for n in teams]
+        everyone = cfg.budgets.global_daily
+        if everyone is not None:
+            keys.append(global_key(now))
         try:
             states = await request.app.state.budget.states(keys)
         except (redis.RedisError, OSError):
@@ -258,7 +262,9 @@ def create_app(
                 "reserved_micro": state.reserved,
             }
 
-        agent_states, team_states = states[: len(agents)], states[len(agents) :]
+        agent_states = states[: len(agents)]
+        team_states = states[len(agents) : len(agents) + len(teams)]
+        global_row = None if everyone is None else row("global", "all calls", everyone, states[-1])
         return JSONResponse(
             {
                 "day": f"{now:%Y-%m-%d}",
@@ -271,6 +277,7 @@ def create_app(
                     row("team", n, cfg.budgets.teams[n].monthly, s)
                     for n, s in zip(teams, team_states, strict=True)
                 ],
+                "global": global_row,
             }
         )
 

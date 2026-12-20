@@ -9,7 +9,7 @@ The full details behind the [README](../README.md): every header, error, event, 
 | `X-AM-Run-Id` | Groups calls into one run. If missing, the proxy generates one (uuid4 hex). |
 | `X-AM-Agent` | The agent name. It enforces the agent's daily budget when one is configured. |
 | `X-AM-Team` | The team name. It enforces the team's monthly budget when one is configured. |
-| `X-AM-Run-Budget` | The run limit in USD, e.g. `0.25`. Defaults to `budgets.default_run_usd`. The first call of a run fixes the limit, and later values are ignored. |
+| `X-AM-Run-Budget` | The run limit in USD, e.g. `0.25`. Defaults to `budgets.default_run_usd`. The first call of a run fixes the limit, and later values are ignored. A value above `budgets.max_run_usd` is lowered to it. |
 | `X-AM-Loop-Exempt` | `true` or `false` (default). `true` skips loop detection for this call, both the request fingerprint and the response tool-call streak, for legitimate polling. The step cap still applies. |
 
 Ids and names must match `[A-Za-z0-9._:-]{1,128}`. All `X-AM-*` headers are removed before forwarding. Every response carries `X-AM-Run-Id`. The 400 for an invalid `X-AM-*` header carries it only when the client sent a valid one (another header was the bad one); no id is generated for a refused request.
@@ -57,7 +57,12 @@ The threshold can be set per agent (`loop.agents.<name>.agent_breaker_runs`, whe
    - Input: prompt tokens, counted with tiktoken. Images use the model's `image` formula (below) when its price has one, else the flat `image_part_tokens`.
    - Output: `max_completion_tokens`, else `max_tokens`, else `default_max_tokens`, multiplied by `n`.
    - If the client sets no limit, the proxy injects `max_tokens = default_max_tokens`, so the upstream can't exceed the estimate. Models listed in `max_completion_tokens_models` (OpenAI's reasoning models, which reject `max_tokens`) get `max_completion_tokens` instead.
-2. **Reserve:** one Lua script checks `spent + reserved + estimate <= limit` at every level (run, agent, team) and reserves only if all of them pass.
+2. **Reserve:** one Lua script checks `spent + reserved + estimate <= limit` at every level (run, agent, team, global) and reserves only if all of them pass.
+
+**Limits the caller can't raise.** Every limit above but the global one comes from the caller's headers: a run's budget is what `X-AM-Run-Budget` says, and a call without `X-AM-Agent` or `X-AM-Team` has no agent or team budget. That is enough to catch a buggy agent that keeps its run id, but not one that asks for a huge budget or starts a new run for every call. Two settings close that, both off by default:
+
+- `budgets.max_run_usd`: the most a run can get. A larger `X-AM-Run-Budget` is lowered to it, and the 429 then shows the capped `limit_usd`. `default_run_usd` must not be above it.
+- `budgets.global_daily_usd`: one budget per UTC day (`am:b:global:{YYYYMMDD}`) that every call counts against, whatever its headers. It's the operator's ceiling for everything going through AgentMeter, so the refusal has `level: global`. It fires threshold alerts like the other levels, and the admin console shows it under Budgets.
 3. **Forward** to the upstream. Streaming is supported, with `stream_options.include_usage` injected.
 4. **Settle:** release the reservation and add the actual cost from `usage`:
    - **Upstream error or connection failure:** settles 0.
@@ -83,7 +88,7 @@ Errors use OpenAI's error shape, so SDKs raise their usual exception types.
   "message": "run budget exhausted: ...", "param": null, "code": "budget_exhausted"}}
 ```
 
-`level` is `run`, `agent` or `team`. The `*_usd` values are floats for display only.
+`level` is `run`, `agent`, `team` or `global`. The `*_usd` values are floats for display only.
 
 **429 Breaker open** (loop or step cap). No request was sent upstream, and `x-should-retry: false` is set:
 
@@ -132,7 +137,7 @@ Every state change worth knowing about is written to one Redis Stream, `am:event
 | `type` | Written by | Fields |
 |---|---|---|
 | `call_settled` | `settle.lua`, once per call | `run`, `agent`, `team`, `model`, `prompt_tokens`, `completion_tokens`, `cached_tokens` (only when the provider reported cache reads), `cost_micro`, `estimate_micro`, `how` (`usage`, `tiktoken`, `estimate:*`, ...), `reservation`, `reservation_state` (`released`, `gone`, or `swept`). `cost_micro` is what the event added to `spent`, so the events of a run add up to its `spent`: a sweep's event has the estimate (`how: estimate:swept`), and a settle after it has the correction (actual − estimate, negative when the call cost less) with `actual_micro` and `swept_micro`. |
-| `threshold_crossed` | `settle.lua`, `sweep.lua` | `level` (`run`, `agent`, `team`), `key`, `threshold_bp`, `spent`, `limit`, and the `run`, `agent`, `team` of the call that crossed it |
+| `threshold_crossed` | `settle.lua`, `sweep.lua` | `level` (`run`, `agent`, `team`, `global`), `key`, `threshold_bp`, `spent`, `limit`, and the `run`, `agent`, `team` of the call that crossed it |
 | `threshold_committed` | `reserve.lua` | The early warning (`alerts.committed_thresholds`): like `threshold_crossed`, with `committed` (spent plus money held by calls in progress) instead of `spent`. |
 | `breaker_open` | `gate.lua`, `toolcall.lua`, `probe.lua` | `run`, `agent`, `team`, `reason`, `source`, `spent`, and `steps` (request repeats or step cap: the run's step count) or `count` and `cycle` (response side: repetitions of a tool-call cycle). `probe: 1` when a half-open probe reopened it. |
 | `breaker_closed` | `probe.lua` | `run`, `agent`, `team`, `how` (`probe`), `spent`: a half-open probe closed the breaker. Not posted as an alert. |
@@ -187,7 +192,7 @@ Compose mounts the whole `deploy/secrets` folder rather than the token file: Doc
 | `am_breaker_trips_total` | counter | `reason` (`loop`, `step_cap`) | Breaker openings, counted once when a breaker opens, not for each call it then refuses. A probe that reopens it counts again. |
 | `am_breaker_probes_total` | counter | `result` (`closed`, `reopened`, `released`, `stale`) | Half-open probe calls that ended. `released`: the probe failed or was cut. `stale`: the breaker had moved on (reset, or a newer probe after this one's lease ran out). |
 | `am_proxy_overhead_seconds` | histogram | `outcome` (`forwarded`, `refused`) | Time spent in the proxy with the upstream excluded (see below). |
-| `am_requests_total` | counter | `status`, `reason`, `level` | `/v1/chat/completions` responses. For a 429, `reason` is `budget`, `loop` or `step_cap`, and `level` is `run`, `agent` or `team` for budget refusals. |
+| `am_requests_total` | counter | `status`, `reason`, `level` | `/v1/chat/completions` responses. For a 429, `reason` is `budget`, `loop` or `step_cap`, and `level` is `run`, `agent`, `team` or `global` for budget refusals. |
 | `am_settle_failures_total` | counter | none | Settles given up on after their retries (Redis unreachable for too long, a full retry queue, or a shutdown): that call's cost was not recorded. |
 | `am_settles_pending` | gauge | none | Failed settles waiting for a retry. |
 | `am_auth_previous_token_total` | counter | `scope` (`admin`, `metrics`) | Requests authorized with a token being rotated out (`admin_token_previous`, `metrics_token_previous`). When it stops growing, every client has the new token. |
@@ -378,6 +383,8 @@ pricing:            # USD per 1M tokens
   gemini-2.5-flash: {input: 0.30, output: 2.50}
 budgets:
   default_run_usd: 0.50
+  max_run_usd: 5          # X-AM-Run-Budget can't ask for more
+  global_daily_usd: 100   # every call, per UTC day, whatever its headers
   agents:
     support-bot: {daily_usd: 20}
   teams:
@@ -409,6 +416,8 @@ events:
 | `max_completion_tokens_models` | `[o1, o3, o4-mini, gpt-5]` | Models that get the injected limit as `max_completion_tokens` instead of `max_tokens`, because they reject `max_tokens`. Matched like `pricing`: the exact name, or the name followed by `-`. Add newer reasoning models (for example `gpt-5.1`) here. |
 | `pricing.<model>` | none | `{input, output}` in USD per 1M tokens, and optionally `cached_input`: the price of prompt tokens the provider served from its cache (`usage.prompt_tokens_details.cached_tokens`). Without it, cached tokens cost the full input price. Lookup is exact first, then the longest configured prefix followed by `-` (so `gpt-4o-mini-2024-07-18` uses `gpt-4o-mini`). |
 | `budgets.default_run_usd` | `0.50` | The run limit when there is no `X-AM-Run-Budget` header. |
+| `budgets.max_run_usd` | unset | The most a run may get: a larger `X-AM-Run-Budget` is lowered to it. Unset: no cap. Must be at least `default_run_usd`. |
+| `budgets.global_daily_usd` | unset | One budget per UTC day that every call counts against, whatever its headers. Unset: off. |
 | `budgets.agents.<name>.daily_usd` | none | The agent's limit per UTC day. |
 | `budgets.teams.<name>.monthly_usd` | none | The team's limit per UTC month. |
 | `pricing.<model>.image` | none | How the model counts image tokens, from OpenAI's vision guide. Tiles: `{base, tile}` (gpt-4o and gpt-4.1: 85/170; gpt-4o-mini: 2833/5667; gpt-5 and gpt-5.1: 70/140; o1 and o3: 75/150). Patches: `{multiplier, max_patches}` (for example gpt-4.1-mini: 1.62 with 6144; gpt-5.4: 1.2 with 10000, the largest budget over its detail levels). See below. |
@@ -485,6 +494,7 @@ Budget state in Redis (all values integer micro-USD):
 | `am:b:run:{run_id}` | `limit`, `spent`, `reserved`; expires `run_ttl_seconds` after the last call |
 | `am:b:agent:{agent}:{YYYYMMDD}` | the same fields, per UTC day |
 | `am:b:team:{team}:{YYYYMM}` | the same fields, per UTC month |
+| `am:b:global:{YYYYMMDD}` | the same fields, for every call per UTC day (`budgets.global_daily_usd`) |
 | `am:r:{id}` | one in-flight reservation: `amount`, its level keys, and `run`, `agent`, `team`. After a settle, a `settled` tombstone for `reservation_ttl_seconds`; after a charging sweep, a `swept` tombstone (the estimate, and the level keys it was charged at) for `run_ttl_seconds` |
 | `am:resv` | sorted set of in-flight reservation ids, scored by expiry in Unix ms from Redis `TIME` |
 | `am:brk:{run_id}` | the run's breaker; present means OPEN: `reason`, `source`, `steps`, `opened_ms`, and while a half-open probe is out, `probe_ms` (when it went) and `probe_id` (its reservation id) |

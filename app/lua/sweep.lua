@@ -50,7 +50,7 @@ local ids = redis.call('ZRANGEBYSCORE', index_key, '-inf', string.format('%.0f',
   'LIMIT', 0, limit)
 
 -- Who a level key belongs to: am:b:run:{run}, am:b:agent:{agent}:{day},
--- am:b:team:{team}:{month}. Ids may contain ':', so the period is cut from the end.
+-- am:b:team:{team}:{month}, am:b:global:{day} (nobody's: its name only). Ids may contain ':', so the period is cut from the end.
 -- Only for reservations made before reserve.lua kept run, agent and team in the hash
 -- (an agent without a configured budget has no level key to read it from).
 local function owner(key)
@@ -60,6 +60,7 @@ local function owner(key)
   if agent then return 'agent', agent end
   local team = key:match('^am:b:team:(.+):%d+$')
   if team then return 'team', team end
+  if key:match('^am:b:global:%d+$') then return 'global', '' end
   return nil, nil
 end
 

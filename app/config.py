@@ -116,8 +116,20 @@ class TeamBudget(_Model):
 
 class Budgets(_Model):
     default_run: MicroUSD = Field(default=500_000, alias="default_run_usd")
+    # The most a run may get, whatever X-AM-Run-Budget asks for: a larger header is
+    # lowered to this. None: no cap.
+    max_run: MicroUSD | None = Field(default=None, gt=0, alias="max_run_usd")
+    # One budget per UTC day that every call counts against, whatever its headers (a new
+    # run id per call, no X-AM-Agent): the operator's own ceiling. None: off.
+    global_daily: MicroUSD | None = Field(default=None, gt=0, alias="global_daily_usd")
     agents: dict[str, AgentBudget] = Field(default_factory=dict)
     teams: dict[str, TeamBudget] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _default_within_cap(self) -> Budgets:
+        if self.max_run is not None and self.default_run > self.max_run:
+            raise ValueError("budgets.default_run_usd must not exceed budgets.max_run_usd")
+        return self
 
 
 MAX_CYCLE_LIMIT = 10  # the history kept is consecutive_tool_calls x max_cycle entries
