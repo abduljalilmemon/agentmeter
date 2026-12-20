@@ -43,6 +43,13 @@ services:
       AGENTMETER_SETTLE_JOURNAL: /var/lib/agentmeter/settles.jsonl
     volumes:
       - proxy-journal:/var/lib/agentmeter
+    # Healthy: /healthz answers 200, so Redis is reachable (`docker compose ps`).
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck", "proxy"]
+      interval: 15s
+      timeout: 10s  # the check is a fresh Python process: seconds on a slow host
+      retries: 3
+      start_period: 20s
     depends_on:
       redis:
         condition: service_healthy
@@ -57,12 +64,20 @@ services:
     command: ["python", "-m", "worker.alerts"]
     restart: unless-stopped
     expose:
-      - "9101"  # /metrics (am_alerts_delivered_total, am_alerts_dead_total)
+      - "9101"  # /metrics (am_alerts_*, am_worker_last_loop_timestamp_seconds)
     environment:
       AGENTMETER_REDIS_URL: redis://redis:6379/0
       ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
       ALERT_WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET:-}
       AGENTMETER_METRICS_TOKEN: ${AGENTMETER_METRICS_TOKEN:-}
+    # Healthy: the alert loop got through to Redis in the last minute, not merely that
+    # the process answers (it reads its own /metrics, with the token when set).
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck", "worker"]
+      interval: 15s
+      timeout: 10s  # the check is a fresh Python process: seconds on a slow host
+      retries: 3
+      start_period: 30s
     depends_on:
       redis:
         condition: service_healthy
