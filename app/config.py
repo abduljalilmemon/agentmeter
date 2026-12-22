@@ -388,7 +388,12 @@ class Settings(BaseSettings):
     # Models that reject max_tokens and need max_completion_tokens (OpenAI's reasoning
     # models). The injected limit uses that name for them. Matched like pricing: the exact
     # name, or the name followed by "-" (so "o3" covers "o3-mini" and "o3-2025-04-16").
-    max_completion_tokens_models: tuple[str, ...] = ("o1", "o3", "o4-mini", "gpt-5")
+    # A prefix only covers names that continue with "-", so "gpt-5" doesn't cover "gpt-5.4":
+    # each dotted version is listed.
+    max_completion_tokens_models: tuple[str, ...] = (
+        "o1", "o3", "o4-mini", "gpt-5", "gpt-5.1", "gpt-5.2", "gpt-5.4", "gpt-5.5", "gpt-5.6",
+        "gpt-6", "gpt-6.1", "gpt-6.2", "gpt-6.3",
+    )  # fmt: skip
     # Fixed token count per image part in the input estimate (placeholder, see estimate.py).
     image_part_tokens: int = Field(default=1105, ge=0)
     pricing: dict[str, ModelPrice] = Field(default_factory=dict)

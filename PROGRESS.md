@@ -314,6 +314,12 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
   - `.github/scripts/release_notes.py` refuses a tag that isn't `v` + the pyproject version, or a changelog section that's missing, undated or empty. Both workflows pass actionlint (with shellcheck), run once in a throwaway container.
   - Tests: `tests/test_release.py` (the section boundaries, each refusal, the exit code, the current version having notes, the workflow's order and permissions). 7 mutations, all caught.
   - No new dependencies. No tag pushed yet.
+- A checked price list (2026-12-22).
+  - The example config priced two models with placeholder prices. It now has 24 OpenAI and 7 Gemini models with cached-input prices, copied from https://developers.openai.com/api/docs/pricing and https://aistudio.google.com/docs/pricing (standard tier). `gemini-2.5-flash` is dropped: Google's page no longer prices it. Gemini 3.8 / 3.6 Flash use the page's 2027-01-01 prices (2x December's), to stay on the safe side across the change.
+  - Found on the way: `max_completion_tokens_models` held `gpt-5`, which by the prefix rule doesn't cover `gpt-5.4` or `gpt-6.1-sol`, so every dotted reasoning model got `max_tokens` injected and would be refused upstream. The default and the shipped file now list each dotted version.
+  - Not modelled, and documented: OpenAI's long-context rate above 272K input tokens (up to 2x, every token of the request) and Gemini 3.1 Pro's above 200K, regional surcharges. An open question below.
+  - Tests: `tests/test_price_list.py` (each price against the page's numbers, dated names landing on their own entry, every gpt-5/gpt-6 model on the list getting `max_completion_tokens` and the others not, the shipped and default lists agreeing). 9 mutations of the prices, the lists and the date, all caught.
+  - No new dependencies.
 
 ## Decisions
 - **Money parsing:** YAML and env values are in USD and converted to integer micro-USD via `Decimal(str(v))`. A value that isn't a whole number of micro-USD is rejected, not rounded. Prices are stored as micro-USD per 1M tokens (`input_per_mtok`, `output_per_mtok`). Model fields drop the `_usd` suffix (`budgets.default_run`, `agents[x].daily`) and use the YAML key as an alias, so `_usd` never labels a micro-USD int.
@@ -486,6 +492,7 @@ M6 is done, so every PLAN milestone (M0 to M6) is implemented. Still open: run t
 - **Cached prompt tokens:** resolved on 2026-12-13 with `cached_input`. Still open: gateways that bill cache writes above the input price or report caching in another usage shape. Anthropic's own OpenAI-compatible endpoint is not one (checked 2026-12-15): it doesn't support prompt caching and returns `prompt_tokens_details` empty, so its calls have no cache writes or reads to price.
 - **Bad identity header:** resolved on 2026-12-15: the 400 echoes the client's run id in `X-AM-Run-Id` when that header was valid. A refused request gets no generated id, since nothing was recorded under it.
 - **Lockfile:** resolved in M5: `requirements.lock` (a pip constraints file) pins every runtime, dev and demo dependency, CI and the Dockerfile install with it, and a test checks it against `pyproject.toml`. `pyproject.toml` keeps lower bounds only.
+- **Long-context prices:** OpenAI bills a request with more than 272K input tokens to gpt-5.4 and newer at up to 2x on every token (Gemini 3.1 Pro: above 200K). Prices have one rate per model, so such a request is under-counted. A per-model `{threshold, input, cached_input, output}` tier, chosen from the estimate's input count, would fix it.
 - **Starlette deprecation warning:** `starlette.testclient` with `httpx` is deprecated in favour of `httpx2`. It's harmless for now but needs watching.
 
 ## Measured numbers

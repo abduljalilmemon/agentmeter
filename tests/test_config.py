@@ -13,11 +13,9 @@ def test_example_yaml_loads() -> None:
     assert s.upstream == "https://api.openai.com/v1"
     assert s.default_max_tokens == 1024
 
-    assert set(s.pricing) == {"gpt-4o-mini", "gemini-2.5-flash"}
+    assert len(s.pricing) == 31  # the full list is checked in tests/test_price_list.py
     assert s.pricing["gpt-4o-mini"].input_per_mtok == 150_000
     assert s.pricing["gpt-4o-mini"].output_per_mtok == 600_000
-    assert s.pricing["gemini-2.5-flash"].input_per_mtok == 300_000
-    assert s.pricing["gemini-2.5-flash"].output_per_mtok == 2_500_000
 
     assert s.budgets.default_run == 500_000
     assert s.budgets.agents["support-bot"].daily == 20_000_000
@@ -44,7 +42,7 @@ def test_log_level_rejects_unknown(bad: object) -> None:
 
 
 def test_max_completion_tokens_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert Settings().max_completion_tokens_models == ("o1", "o3", "o4-mini", "gpt-5")
+    assert Settings().max_completion_tokens_models[:4] == ("o1", "o3", "o4-mini", "gpt-5")
     assert Settings(max_completion_tokens_models=[" o1 "]).max_completion_tokens_models == ("o1",)
     assert Settings(max_completion_tokens_models=[]).max_completion_tokens_models == ()
     with pytest.raises(ValidationError):

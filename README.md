@@ -214,7 +214,9 @@ alerts:
   webhook_url: ${ALERT_WEBHOOK}
 ```
 
-> **Check the prices.** The prices in the example are placeholders. Compare them with your provider's price page before you rely on any budget. AgentMeter only knows the prices you give it, and a model with no price is refused, because a call it can't price can't be budgeted.
+> **Check the prices.** The shipped `agentmeter.yaml` prices 24 OpenAI models and 7 Gemini models, copied from the providers' price pages on 2026-12-22. Prices change, so compare them again before you rely on a budget. AgentMeter only knows the prices you give it, and a model with no price is refused, because a call it can't price can't be budgeted.
+>
+> Two things the prices don't cover: OpenAI charges up to twice as much for gpt-5.4 and newer when a request has more than 272K input tokens (Gemini 3.1 Pro: more than 200K), and regional processing adds 10%. AgentMeter counts such requests at the normal rate, so they cost more than it records.
 
 Any setting can also be set with an environment variable, such as `AGENTMETER_UPSTREAM` or `AGENTMETER_BUDGETS__DEFAULT_RUN_USD=1.25`. Every setting and its default is in the [reference](docs/reference.md#configuration).
 

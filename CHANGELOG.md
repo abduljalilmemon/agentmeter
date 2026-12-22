@@ -12,10 +12,11 @@ The first release.
 
 ### Proxy
 - OpenAI-compatible `POST /v1/chat/completions` pass-through, plain and streaming (SSE), to any OpenAI-compatible upstream.
-- `max_tokens` (or `max_completion_tokens` for reasoning models) is injected when the client sends none, so every call has a known worst case.
+- `max_tokens` (or `max_completion_tokens` for reasoning models, every gpt-5 and gpt-6 version included) is injected when the client sends none, so every call has a known worst case.
 
 ### Budgets
 - Prices per model in USD per 1M tokens, with cached prompt tokens (`cached_input`) and per-model image token formulas. A model without a price is refused.
+- The example config prices 24 OpenAI and 7 Gemini models, checked against their price pages on 2026-12-22. Long-context rates (above 272K input tokens on OpenAI's newest models) aren't modelled yet.
 - Every call reserves its worst-case cost before it is forwarded and settles the real cost after, atomically in Redis (Lua), so parallel calls across replicas can't overspend.
 - Budgets per run, per agent (daily) and per team (monthly); `max_run_usd`, a cap the `X-AM-Run-Budget` header can't exceed; and `global_daily_usd`, one daily ceiling for every call.
 - Calls that never settle are charged their estimate by a sweeper; failed settles are retried and kept on disk across restarts (`settle_journal`).

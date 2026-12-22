@@ -378,9 +378,10 @@ AgentMeter reads `agentmeter.yaml` (path from `AGENTMETER_CONFIG`). Money is wri
 ```yaml
 upstream: https://api.openai.com/v1
 default_max_tokens: 1024
-pricing:            # USD per 1M tokens
-  gpt-4o-mini: {input: 0.15, output: 0.60}
-  gemini-2.5-flash: {input: 0.30, output: 2.50}
+pricing:            # USD per 1M tokens (the shipped file lists 31 models)
+  gpt-5.4: {input: 2.50, cached_input: 0.25, output: 15.00}
+  gpt-4o-mini: {input: 0.15, cached_input: 0.075, output: 0.60}
+  gemini-3-flash-preview: {input: 0.50, cached_input: 0.05, output: 3.00}
 budgets:
   default_run_usd: 0.50
   max_run_usd: 5          # X-AM-Run-Budget can't ask for more
@@ -405,7 +406,9 @@ events:
   stream_maxlen: 100000
 ```
 
-> **Check the prices.** The prices above are placeholders. Compare them with your provider's current price page before you rely on any budget. Prices change, and the table is the only source AgentMeter uses.
+> **Check the prices.** The shipped prices were copied from OpenAI's and Google's standard-tier price pages on 2026-12-22 (the file names both pages). Compare them again before you rely on any budget: prices change, and the table is the only source AgentMeter uses. Gemini 3.8 and 3.6 Flash are listed at their prices from 2027-01-01, twice their December 2026 price, so a budget doesn't under-count across the change.
+>
+> **Not modelled:** OpenAI's long-context rate (gpt-5.4 and newer: when a request has more than 272K input tokens, every token of it costs up to 2x) and Gemini 3.1 Pro's (above 200K), regional-processing surcharges (+10%), and the Batch, Flex and Fast tiers. Such requests cost more than AgentMeter records.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -413,7 +416,7 @@ events:
 | `redis_url` | `redis://localhost:6379/0` | The Redis that holds budgets (single node, see limitations). |
 | `redis_timeout_seconds` | `1` | Connect and per-command timeout of the Redis clients (more than 0, at most 60), also `/healthz`'s ping. The alert worker's per-command timeout is this plus its 5 s blocking read, so a quiet stream isn't taken for a dead Redis; a Redis that stops answering makes the worker log `worker loop error` and try again a second later instead of hanging. A call that can't reach Redis in time gets 503: raise it for a slow or distant Redis, at the cost of slower refusals while it's down. |
 | `default_max_tokens` | `1024` | Injected when a request sets no output limit; also the estimate's output side. |
-| `max_completion_tokens_models` | `[o1, o3, o4-mini, gpt-5]` | Models that get the injected limit as `max_completion_tokens` instead of `max_tokens`, because they reject `max_tokens`. Matched like `pricing`: the exact name, or the name followed by `-`. Add newer reasoning models (for example `gpt-5.1`) here. |
+| `max_completion_tokens_models` | `[o1, o3, o4-mini, gpt-5, gpt-5.1, gpt-5.2, gpt-5.4, gpt-5.5, gpt-5.6, gpt-6, gpt-6.1, gpt-6.2, gpt-6.3]` | Models that get the injected limit as `max_completion_tokens` instead of `max_tokens`, because they reject `max_tokens`. Matched like `pricing`: the exact name, or the name followed by `-`, so `gpt-5` doesn't cover `gpt-5.4` and each dotted version is listed. Add newer reasoning models here. |
 | `pricing.<model>` | none | `{input, output}` in USD per 1M tokens, and optionally `cached_input`: the price of prompt tokens the provider served from its cache (`usage.prompt_tokens_details.cached_tokens`). Without it, cached tokens cost the full input price. Lookup is exact first, then the longest configured prefix followed by `-` (so `gpt-4o-mini-2024-07-18` uses `gpt-4o-mini`). |
 | `budgets.default_run_usd` | `0.50` | The run limit when there is no `X-AM-Run-Budget` header. |
 | `budgets.max_run_usd` | unset | The most a run may get: a larger `X-AM-Run-Budget` is lowered to it. Unset: no cap. Must be at least `default_run_usd`. |

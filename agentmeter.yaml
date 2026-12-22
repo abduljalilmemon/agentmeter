@@ -1,12 +1,55 @@
 # agentmeter.yaml
 # Money values are written in USD here and converted to integer micro-USD on load.
-# Prices are placeholders: check them against the providers' price pages before the demo.
 upstream: https://api.openai.com/v1
 default_max_tokens: 1024
-max_completion_tokens_models: [o1, o3, o4-mini, gpt-5]  # reasoning models reject max_tokens
-pricing:            # USD per 1M tokens
-  gpt-4o-mini: {input: 0.15, output: 0.60, image: {base: 2833, tile: 5667}}  # image tokens
-  gemini-2.5-flash: {input: 0.30, output: 2.50}  # cached_input: price of cache reads
+max_completion_tokens_models:  # reasoning models reject max_tokens
+  [o1, o3, o4-mini, gpt-5, gpt-5.1, gpt-5.2, gpt-5.4, gpt-5.5, gpt-5.6, gpt-6, gpt-6.1, gpt-6.2, gpt-6.3]
+# USD per 1M tokens, standard tier. Checked on 2026-12-22 against
+#   OpenAI: https://developers.openai.com/api/docs/pricing
+#   Gemini: https://aistudio.google.com/docs/pricing
+# Prices change: check them again before you rely on a budget. A model that isn't listed
+# here (or a longer name of one that is, like gpt-4o-mini-2024-07-18) is refused.
+# Not modelled: the higher rate OpenAI charges for gpt-5.4 and newer when a request has
+# more than 272K input tokens (Gemini 3.1 Pro: more than 200K). Such a request costs up to
+# 2x what is counted here. Regional processing (+10%) isn't either.
+# cached_input: the price of prompt tokens served from the provider's cache.
+# image: how the model counts image tokens (see docs/reference.md); others use a flat count.
+pricing:
+  # OpenAI
+  gpt-6.3-astra: {input: 8.00, cached_input: 0.40, output: 40.00}
+  gpt-6.2-astra: {input: 8.00, cached_input: 0.40, output: 40.00}
+  gpt-6.2-sol: {input: 2.00, cached_input: 0.10, output: 10.00}
+  gpt-6.1-sol: {input: 2.00, cached_input: 0.10, output: 10.00}
+  gpt-6.1-terra: {input: 1.00, cached_input: 0.05, output: 5.00}
+  gpt-6-astra: {input: 10.00, cached_input: 1.00, output: 50.00}
+  gpt-6-sol: {input: 2.00, cached_input: 0.20, output: 10.00}
+  gpt-6-luna: {input: 0.10, cached_input: 0.01, output: 0.50}
+  gpt-5.6-sol: {input: 5.00, cached_input: 0.50, output: 30.00}
+  gpt-5.6-terra: {input: 2.00, cached_input: 0.20, output: 12.00}
+  gpt-5.6-luna: {input: 0.20, cached_input: 0.02, output: 1.20}
+  gpt-5.5: {input: 5.00, cached_input: 0.50, output: 30.00}
+  gpt-5.5-pro: {input: 30.00, output: 180.00}
+  gpt-5.4: {input: 2.50, cached_input: 0.25, output: 15.00, image: {multiplier: 1.2, max_patches: 10000}}
+  gpt-5.4-pro: {input: 30.00, output: 180.00}
+  gpt-5.4-mini: {input: 0.75, cached_input: 0.075, output: 4.50}
+  gpt-5.4-nano: {input: 0.20, cached_input: 0.02, output: 1.25}
+  gpt-5.2: {input: 1.75, cached_input: 0.175, output: 14.00}
+  gpt-5.2-pro: {input: 21.00, output: 168.00}
+  gpt-5.1: {input: 1.25, cached_input: 0.125, output: 10.00, image: {base: 70, tile: 140}}
+  gpt-4.1: {input: 2.00, cached_input: 0.50, output: 8.00, image: {base: 85, tile: 170}}
+  gpt-4.1-mini: {input: 0.40, cached_input: 0.10, output: 1.60, image: {multiplier: 1.62, max_patches: 6144}}
+  gpt-4o: {input: 2.50, cached_input: 1.25, output: 10.00, image: {base: 85, tile: 170}}
+  gpt-4o-mini: {input: 0.15, cached_input: 0.075, output: 0.60, image: {base: 2833, tile: 5667}}
+  # Gemini, for an upstream that serves it (Google's OpenAI-compatible endpoint or a gateway).
+  # 3.8 and 3.6 Flash: the prices from 2027-01-01 (half that until then), so a budget
+  # never under-counts across the change.
+  gemini-3.8-flash: {input: 1.50, cached_input: 0.15, output: 7.50}
+  gemini-3.6-flash: {input: 1.50, cached_input: 0.15, output: 7.50}
+  gemini-3.5-flash-lite: {input: 0.30, cached_input: 0.03, output: 2.50}
+  gemini-3.1-pro-preview: {input: 2.00, cached_input: 0.20, output: 12.00}  # <= 200K prompts
+  gemini-3.1-flash-lite: {input: 0.25, cached_input: 0.025, output: 1.50}
+  gemini-3-flash-preview: {input: 0.50, cached_input: 0.05, output: 3.00}
+  gemini-2.5-flash-lite: {input: 0.10, cached_input: 0.01, output: 0.40}
 budgets:
   default_run_usd: 0.50
   max_run_usd: 5                 # X-AM-Run-Budget can't ask for more than this
