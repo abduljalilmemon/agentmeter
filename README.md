@@ -273,6 +273,18 @@ The benchmark connects to `127.0.0.1` by default, not `localhost`. On Windows, `
 | M5: Prometheus metrics, run report | ✅ done |
 | M6: LangGraph demo, benchmark, docs | ✅ done (benchmark numbers not measured yet) |
 
+## Releases
+
+Each release is a git tag (`v0.1.0`), a [GitHub release](https://github.com/abduljalilmemon/agentmeter/releases) with its notes from [CHANGELOG.md](CHANGELOG.md), and a Docker image:
+
+```bash
+docker pull ghcr.io/abduljalilmemon/agentmeter:0.1.0   # or :latest
+```
+
+The same image runs the proxy (its default command) and the worker (`python -m worker.alerts`). It contains the example `agentmeter.yaml`; mount your own over `/srv/agentmeter.yaml`, or point `AGENTMETER_CONFIG` at it. The image is built for linux/amd64.
+
+To cut a release: move the notes under `## [Unreleased]` in CHANGELOG.md to a new `## [x.y.z] - date` heading, set `version = "x.y.z"` in `pyproject.toml`, commit, and push the tag `vx.y.z`. [.github/workflows/release.yml](.github/workflows/release.yml) refuses a tag that doesn't match both, runs the full test suite, then publishes.
+
 ## Learn more
 
 - [docs/reference.md](docs/reference.md): every header, error, event, metric, setting and Redis key, and how each step works in detail.
