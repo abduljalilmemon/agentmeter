@@ -1,3 +1,6 @@
+# For a machine of your own. Ports are published on every interface, and Redis has no
+# password: on a server, use deploy/compose.https.yml (docs/deploy.md), which un-publishes
+# them and serves the proxy over HTTPS.
 services:
   # restart: a process that exits (a crash, an error at startup) comes back on its own;
   # `docker compose stop` still stops it. mock_upstream is a test fake and doesn't.
@@ -34,7 +37,8 @@ services:
       - "8080:8080"
     environment:
       AGENTMETER_REDIS_URL: redis://redis:6379/0
-      AGENTMETER_UPSTREAM: http://mock_upstream:8000/v1
+      # The fake model by default; AGENTMETER_UPSTREAM=https://api.openai.com/v1 for a real one.
+      AGENTMETER_UPSTREAM: ${AGENTMETER_UPSTREAM:-http://mock_upstream:8000/v1}
       ALERT_WEBHOOK: ${ALERT_WEBHOOK:-}
       AGENTMETER_ADMIN_TOKEN: ${AGENTMETER_ADMIN_TOKEN:-}
       # Empty: /metrics is open. Set it, and give Prometheus the token (below).

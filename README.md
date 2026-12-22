@@ -138,7 +138,9 @@ resp = client.chat.completions.create(
 )
 ```
 
-To use a real model, set `AGENTMETER_UPSTREAM` (for example `https://api.openai.com/v1`) on the `proxy` service in `docker-compose.yml`.
+To use a real model, set `AGENTMETER_UPSTREAM` (for example `https://api.openai.com/v1`) before `docker compose up`.
+
+To run it on a server that other machines reach, follow [docs/deploy.md](docs/deploy.md): it adds HTTPS and stops publishing Redis and the other internal ports.
 
 ## Labels you can send
 
@@ -289,6 +291,7 @@ To cut a release: move the notes under `## [Unreleased]` in CHANGELOG.md to a ne
 
 ## Learn more
 
+- [docs/deploy.md](docs/deploy.md): running it on a server, behind HTTPS.
 - [docs/reference.md](docs/reference.md): every header, error, event, metric, setting and Redis key, and how each step works in detail.
 - [PROGRESS.md](PROGRESS.md): what was built when, and why things were done the way they were.
 - [PLAN.md](PLAN.md): the original plan.

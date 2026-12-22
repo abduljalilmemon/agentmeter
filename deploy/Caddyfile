@@ -1,0 +1,20 @@
+# HTTPS in front of AgentMeter (deploy/compose.https.yml). AGENTMETER_DOMAIN is the public
+# name, with a DNS record pointing at this host: Caddy gets and renews a Let's Encrypt
+# certificate for it. localhost (the default) gets one from Caddy's own local CA instead,
+# for trying it out; clients won't trust it unless told to.
+{$AGENTMETER_DOMAIN} {
+	# Prometheus scrapes the proxy over the compose network, so /metrics has no reason
+	# to be public.
+	@metrics path /metrics
+	respond @metrics 404
+
+	# Request bodies with base64 images can be large.
+	request_body {
+		max_size 50MB
+	}
+
+	reverse_proxy proxy:8080 {
+		# Pass streamed (SSE) chunks on as they arrive.
+		flush_interval -1
+	}
+}

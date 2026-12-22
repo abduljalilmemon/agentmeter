@@ -37,4 +37,5 @@ The first release.
 - A run report (`GET /runs/{id}` and an HTML view) and an admin console with budgets, recent runs, the audit trail and dead-lettered alerts.
 - Admin and metrics tokens with rotation and expiry, named per-operator tokens and read-only operators, and an audit trail of admin actions.
 - Docker Compose healthchecks for the proxy and the worker.
+- A guide to running it on a server ([docs/deploy.md](docs/deploy.md)), and `deploy/compose.https.yml`: Caddy in front with a Let's Encrypt certificate, and no other port published.
 - A LangGraph demo agent stopped by the loop breaker, and a benchmark script for the proxy's overhead.

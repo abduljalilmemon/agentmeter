@@ -1,0 +1,36 @@
+# HTTPS in front of the proxy, for a server. See docs/deploy.md.
+#   AGENTMETER_DOMAIN=agentmeter.example.com \
+#     docker compose -f docker-compose.yml -f deploy/compose.https.yml up -d
+# Only Caddy is published (ports 80 and 443). The ports docker-compose.yml publishes for
+# local use are taken away (!reset needs Docker Compose 2.24 or newer): Redis has no
+# password, and /metrics, Prometheus and the mock have no business on the internet.
+# The services still reach each other over the compose network.
+services:
+  redis:
+    ports: !reset []
+  mock_upstream:
+    ports: !reset []
+  proxy:
+    ports: !reset []
+  prometheus:
+    ports: !reset []
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"  # Let's Encrypt's HTTP challenge, and a redirect to HTTPS
+      - "443:443"
+      - "443:443/udp"  # HTTP/3
+    environment:
+      AGENTMETER_DOMAIN: ${AGENTMETER_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data  # certificates and keys: keep it, or Caddy asks for new ones
+      - caddy-config:/config
+    depends_on:
+      - proxy
+
+volumes:
+  caddy-data:
+  caddy-config:
