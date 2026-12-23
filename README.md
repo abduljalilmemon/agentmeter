@@ -1,4 +1,9 @@
-# AgentMeter
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-for-dark-background.png">
+    <img alt="AgentMeter" src="docs/logo-for-light-background.png" width="360">
+  </picture>
+</h1>
 
 **AgentMeter stops an AI agent before it spends too much money.**
 
