@@ -103,6 +103,17 @@ def test_the_release_workflow_tests_before_it_publishes() -> None:
     assert 'docker push "$image:$version"' in script
 
 
+def test_a_rerun_updates_the_release_instead_of_failing() -> None:
+    steps = _workflow("release.yml")["jobs"]["publish"]["steps"]
+    script = steps[-1]["run"]
+    view, edit, create = (script.index(f"gh release {cmd} ") for cmd in ("view", "edit", "create"))
+    assert script.lstrip().startswith('if gh release view "$GITHUB_REF_NAME"')
+    assert view < edit < create
+    assert "else" in script[edit:create]
+    assert script.count("--notes-file notes.md") == 2
+    assert "--verify-tag" in script[create:]
+
+
 def test_the_check_job_runs_the_tag_check() -> None:
     steps = _workflow("release.yml")["jobs"]["check"]["steps"]
     assert any("release_notes.py" in step.get("run", "") for step in steps)

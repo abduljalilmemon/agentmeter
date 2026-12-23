@@ -6,6 +6,10 @@ To release: move the Unreleased notes under a new version heading, set the same 
 
 ## [Unreleased]
 
+### Fixed
+
+- Re-running the release workflow for a tag that already has a GitHub release now updates that release's notes instead of failing.
+
 ## [0.1.0] - 2026-12-22
 
 The first release.
