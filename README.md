@@ -1,11 +1,11 @@
-<h1>
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/logo-for-dark-background.png">
     <img alt="AgentMeter" src="docs/logo-for-light-background.png" width="360">
   </picture>
 </h1>
 
-**AgentMeter stops an AI agent before it spends too much money.**
+<p align="center"><strong>AgentMeter stops an AI agent before it spends too much money.</strong></p>
 
 You put it between your agent and the AI model. Every agent run gets a budget. When a call would go over that budget, or when the agent is stuck repeating itself, AgentMeter says "no" *before* the call reaches the model, so that call costs nothing.
 
